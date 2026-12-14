@@ -11,8 +11,11 @@ app.use(cors({ origin: true }));
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
-// URL normalizer: ensures route handlers match regardless of whether path is /api/xyz or /xyz
-app.use((req, _res, next) => {
+// URL normalizer & no-cache headers for live multi-device sync
+app.use((req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
   if (req.url && !req.url.startsWith('/api') && !req.url.startsWith('/favicon')) {
     req.url = '/api' + req.url;
   }

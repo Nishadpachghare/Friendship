@@ -5,6 +5,7 @@ import React, {
   useEffect,
   useCallback,
   useMemo,
+  useRef,
 } from "react";
 import {
   TIMELINE,
@@ -12,8 +13,15 @@ import {
   INSIDE_JOKES,
   FUTURE_MEMORIES,
 } from "../data/seedData.js";
-import { quizApi, guessPhotoApi, scoresApi, timelineApi, memoriesApi, isServerReachable } from "../utils/api.js";
-import { isLocalBlobUrl, LOCAL_BLOB_SCHEME, deleteBlobFromMediaDb } from "../utils/cloudinary.js";
+import { quizApi, guessPhotoApi, scoresApi, timelineApi, memoriesApi } from "../utils/api.js";
+import {
+  isLocalBlobUrl,
+  LOCAL_BLOB_SCHEME,
+  deleteBlobFromMediaDb,
+  getBlobFromMediaDb,
+  compressImageForMongo,
+  uploadToCloudinary,
+} from "../utils/cloudinary.js";
 
 const DataContext = createContext(null);
 const STORE_KEY = "ourstory_data_v1";
@@ -96,6 +104,64 @@ async function clearDbStore() {
   });
 }
 
+async function prepareMemoryForCloud(memory) {
+  const payload = {
+    caption: (memory.caption || "").trim(),
+    date: memory.date || new Date().toISOString().split("T")[0],
+    category: memory.category || "Random Moments",
+    image: memory.image || "",
+    video: memory.video || "",
+    mediaType: memory.mediaType || (memory.video ? "video" : "image"),
+    thumbnail: memory.thumbnail || "",
+    addedBy: memory.addedBy || "Nishad",
+  };
+
+  if (isLocalBlobUrl(payload.image)) {
+    const key = payload.image.slice(LOCAL_BLOB_SCHEME.length);
+    const blob = await getBlobFromMediaDb(key);
+    if (blob) {
+      try {
+        const up = await uploadToCloudinary(blob, { resourceType: "image" });
+        payload.image = up.secure_url;
+      } catch {
+        payload.image = await compressImageForMongo(blob);
+      }
+    } else {
+      payload.image = "";
+    }
+  } else if (payload.image.startsWith("data:image/") && payload.image.length > 900 * 1024) {
+    payload.image = await compressImageForMongo(payload.image);
+  }
+
+  if (isLocalBlobUrl(payload.video)) {
+    const key = payload.video.slice(LOCAL_BLOB_SCHEME.length);
+    const blob = await getBlobFromMediaDb(key);
+    if (blob) {
+      try {
+        const up = await uploadToCloudinary(blob, { resourceType: "video" });
+        if (!up.storedLocally && up.secure_url && !isLocalBlobUrl(up.secure_url)) {
+          payload.video = up.secure_url;
+          if (up.thumbnail_url) payload.thumbnail = up.thumbnail_url;
+        } else {
+          return { skipReason: "Video stored locally on this device only (Cloudinary unavailable)." };
+        }
+      } catch {
+        return { skipReason: "Video stored locally on this device only (Cloudinary unavailable)." };
+      }
+    } else {
+      return { skipReason: "Local video blob missing on this device." };
+    }
+  }
+
+  if (isLocalBlobUrl(payload.thumbnail)) {
+    payload.thumbnail = payload.image || "";
+  } else if (payload.thumbnail.startsWith("data:image/") && payload.thumbnail.length > 300 * 1024) {
+    payload.thumbnail = await compressImageForMongo(payload.thumbnail, 250 * 1024);
+  }
+
+  return { payload };
+}
+
 // ─── Provider ─────────────────────────────────────────────────────────────────
 export function DataProvider({ children }) {
   const [store, setStore] = useState(getDefaultStore);
@@ -108,7 +174,10 @@ export function DataProvider({ children }) {
   const [mongoTimeline, setMongoTimeline] = useState([]);
   const [mongoMemories, setMongoMemories] = useState([]);
   const [serverOnline, setServerOnline] = useState(true);
+  const [syncError, setSyncError] = useState("");
+  const [syncingLocal, setSyncingLocal] = useState(false);
   const [gameDataLoading, setGameDataLoading] = useState(true);
+  const syncingRef = useRef(false);
 
   // ── Hydrate local store (IndexedDB) ────────────────────────────────────────
   useEffect(() => {
@@ -178,17 +247,106 @@ export function DataProvider({ children }) {
 
       if (anySuccess) {
         setServerOnline(true);
+        setSyncError("");
       } else {
-        const reachable = await isServerReachable();
-        setServerOnline(reachable);
+        const firstErr = results.find((r) => r.status === "rejected")?.reason;
+        setServerOnline(false);
+        setSyncError(firstErr?.message || "Could not reach MongoDB backend.");
       }
     } catch (e) {
       console.error("Could not load MongoDB data:", e);
       setServerOnline(false);
+      setSyncError(e?.message || "Could not reach MongoDB backend.");
     } finally {
       if (isInitial) setGameDataLoading(false);
     }
   }, []);
+
+  // ── Sync unsynced local-only memories & timeline events up to MongoDB ────────
+  const syncLocalToCloud = useCallback(async () => {
+    if (syncingRef.current || !hydrated || !serverOnline) return;
+
+    const mongoMemIds = new Set(mongoMemories.map((m) => m.id || m._id));
+    const pendingMemories = store.memories.filter(
+      (m) => m && (m.id || m._id) && m.id !== "m1" && m.id !== "m2" && m.id !== "m3" && !mongoMemIds.has(m.id || m._id),
+    );
+
+    const mongoTlIds = new Set(mongoTimeline.map((t) => t.id || t._id));
+    const mongoTlKeys = new Set(mongoTimeline.map((t) => `${t.date}::${(t.title || "").trim().toLowerCase()}`));
+    const pendingTimeline = store.timeline.filter(
+      (t) =>
+        t &&
+        typeof t.id === "string" &&
+        t.id.startsWith("t_") &&
+        !mongoTlIds.has(t.id) &&
+        !mongoTlKeys.has(`${t.date}::${(t.title || "").trim().toLowerCase()}`),
+    );
+
+    if (pendingMemories.length === 0 && pendingTimeline.length === 0) return;
+
+    syncingRef.current = true;
+    setSyncingLocal(true);
+    try {
+      for (const localMem of pendingMemories) {
+        const localId = localMem.id || localMem._id;
+        try {
+          const { payload, skipReason } = await prepareMemoryForCloud(localMem);
+          if (skipReason || !payload) {
+            setSyncError(skipReason || "Media cannot be synced.");
+            continue;
+          }
+          const created = await memoriesApi.create(payload);
+          if (created) {
+            setMongoMemories((prev) => [
+              created,
+              ...prev.filter((m) => m.id !== created.id && m.id !== localId && m._id !== localId),
+            ]);
+            setStore((prev) => ({
+              ...prev,
+              memories: prev.memories.filter((m) => m.id !== localId && m._id !== localId),
+            }));
+          }
+        } catch (err) {
+          console.error("Failed syncing local memory:", err);
+          setSyncError(err?.message || "Failed to sync local memory to MongoDB.");
+        }
+      }
+
+      for (const localEvt of pendingTimeline) {
+        try {
+          const { id: _tempId, ...evtPayload } = localEvt;
+          const created = await timelineApi.create(evtPayload);
+          if (created) {
+            setMongoTimeline((prev) =>
+              [...prev.filter((t) => t.id !== created.id && t.id !== localEvt.id), created].sort((a, b) =>
+                a.date.localeCompare(b.date),
+              ),
+            );
+            setStore((prev) => ({
+              ...prev,
+              timeline: prev.timeline.filter((t) => t.id !== localEvt.id),
+            }));
+          }
+        } catch (err) {
+          console.error("Failed syncing local timeline event:", err);
+        }
+      }
+    } finally {
+      syncingRef.current = false;
+      setSyncingLocal(false);
+    }
+  }, [hydrated, serverOnline, mongoMemories, mongoTimeline, store.memories, store.timeline]);
+
+  useEffect(() => {
+    if (hydrated && serverOnline && !gameDataLoading) {
+      syncLocalToCloud();
+    }
+  }, [hydrated, serverOnline, gameDataLoading, syncLocalToCloud]);
+
+  const refreshNow = useCallback(async () => {
+    await refreshCloudData(false);
+    await syncLocalToCloud();
+  }, [refreshCloudData, syncLocalToCloud]);
 
   useEffect(() => {
     let active = true;
@@ -215,7 +373,14 @@ export function DataProvider({ children }) {
     setStore((prev) => ({ ...prev, memories: [tempMem, ...prev.memories] }));
 
     try {
-      const created = await memoriesApi.create(memory);
+      const { payload, skipReason } = await prepareMemoryForCloud(memory);
+      if (skipReason || !payload) {
+        setMongoMemories((prev) => prev.filter((m) => m.id !== tempId && m._id !== tempId));
+        setSyncError(skipReason || "Saved on this device only.");
+        return { ok: true, cloud: false, memory: tempMem, error: skipReason };
+      }
+
+      const created = await memoriesApi.create(payload);
       if (created) {
         setMongoMemories((prev) => [
           created,
@@ -227,12 +392,14 @@ export function DataProvider({ children }) {
           memories: prev.memories.filter((m) => m.id !== tempId && m._id !== tempId && m.id !== created.id),
         }));
         setServerOnline(true);
+        setSyncError("");
         return { ok: true, cloud: true, memory: created };
       }
       return { ok: true, cloud: false, memory: tempMem };
     } catch (e) {
       console.error("addMemory MongoDB error:", e);
       setMongoMemories((prev) => prev.filter((m) => m.id !== tempId && m._id !== tempId));
+      setSyncError(e?.message || "Saved locally only — could not reach MongoDB.");
       return { ok: true, cloud: false, memory: tempMem, error: e.message };
     }
   }, []);
@@ -420,6 +587,13 @@ export function DataProvider({ children }) {
     return [...realMongo, ...localOnly];
   }, [mongoMemories, store.memories]);
 
+  const unsyncedCount = useMemo(() => {
+    const mongoIds = new Set(mongoMemories.map((m) => m.id || m._id));
+    return store.memories.filter(
+      (m) => m && (m.id || m._id) && m.id !== "m1" && m.id !== "m2" && m.id !== "m3" && !mongoIds.has(m.id || m._id),
+    ).length;
+  }, [mongoMemories, store.memories]);
+
   return (
     <DataContext.Provider
       value={{
@@ -433,7 +607,12 @@ export function DataProvider({ children }) {
         gameScores,
         mongoTimeline,
         serverOnline,
+        syncError,
+        syncingLocal,
+        unsyncedCount,
         gameDataLoading,
+        refreshNow,
+        syncLocalToCloud,
         saveGameScore,
         // Actions
         addMemory,

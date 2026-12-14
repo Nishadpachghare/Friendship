@@ -20,6 +20,7 @@ async function request(method, path, body) {
   const opts = {
     method,
     headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
   };
   if (body !== undefined) opts.body = JSON.stringify(body);
 

@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, Plus, Trash2, Database, WifiOff } from "lucide-react";
+import { X, Plus, Trash2, Database, WifiOff, RefreshCw, AlertTriangle } from "lucide-react";
 import { useData } from "../context/DataContext.jsx";
 import { MEMORY_CATEGORIES } from "../data/seedData.js";
 import MemoryCard from "../components/MemoryCard.jsx";
@@ -9,11 +9,31 @@ import GoldDivider from "../components/GoldDivider.jsx";
 import { getOptimizedCloudinaryUrl, isLocalBlobUrl, resolveLocalBlobUrl } from "../utils/cloudinary.js";
 
 export default function Memories() {
-  const { memories, addMemory, deleteMemory, serverOnline } = useData();
+  const {
+    memories,
+    addMemory,
+    deleteMemory,
+    serverOnline,
+    syncError,
+    syncingLocal,
+    unsyncedCount,
+    refreshNow,
+  } = useData();
   const [filter, setFilter] = useState("All");
   const [open, setOpen] = useState(null);
   const [showAdd, setShowAdd] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  async function handleRefresh() {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await refreshNow();
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   useEffect(() => {
     setConfirmDelete(false);
@@ -74,24 +94,71 @@ export default function Memories() {
           </p>
           <h1 className="font-display text-4xl sm:text-5xl gold-text-anim flex flex-wrap items-center gap-3">
             <span>Memory Gallery</span>
-            {serverOnline ? (
+            {syncingLocal ? (
+              <span className="text-[10px] text-gold bg-gold/10 border border-gold/25 px-2.5 py-1 rounded-full font-sans tracking-wide flex items-center gap-1 font-normal">
+                <RefreshCw size={10} className="animate-spin" /> Syncing...
+              </span>
+            ) : serverOnline && unsyncedCount === 0 ? (
               <span className="text-[10px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-full font-sans tracking-wide flex items-center gap-1 font-normal">
-                <Database size={10} /> MongoDB
+                <Database size={10} /> MongoDB Synced
+              </span>
+            ) : serverOnline && unsyncedCount > 0 ? (
+              <span className="text-[10px] text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2.5 py-1 rounded-full font-sans tracking-wide flex items-center gap-1 font-normal">
+                <AlertTriangle size={10} /> {unsyncedCount} Device Only
               </span>
             ) : (
-              <span className="text-[10px] text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2.5 py-1 rounded-full font-sans tracking-wide flex items-center gap-1 font-normal">
-                <WifiOff size={10} /> Local Mode
+              <span className="text-[10px] text-red-400 bg-red-500/10 border border-red-500/20 px-2.5 py-1 rounded-full font-sans tracking-wide flex items-center gap-1 font-normal">
+                <WifiOff size={10} /> Cloud Offline
               </span>
             )}
           </h1>
         </div>
-        <button
-          onClick={() => setShowAdd(true)}
-          className="flex items-center gap-2 text-sm text-ink bg-gold hover:bg-gold-light rounded-full px-5 py-2.5 self-start transition-colors"
-        >
-          <Plus size={16} /> Add memory
-        </button>
+        <div className="flex items-center gap-2.5 self-start">
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={refreshing || syncingLocal}
+            title="Sync & refresh memories"
+            aria-label="Sync and refresh memories"
+            className="flex items-center gap-1.5 text-xs text-gold border border-gold/25 hover:border-gold/60 rounded-full px-3.5 py-2.5 transition-colors disabled:opacity-50"
+          >
+            <RefreshCw size={14} className={refreshing || syncingLocal ? "animate-spin" : ""} />
+            <span className="hidden sm:inline">Sync</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAdd(true)}
+            className="flex items-center gap-2 text-sm text-ink bg-gold hover:bg-gold-light rounded-full px-5 py-2.5 transition-colors"
+          >
+            <Plus size={16} /> Add memory
+          </button>
+        </div>
       </div>
+
+      {(!serverOnline || unsyncedCount > 0 || syncError) && (
+        <div className="mb-6 rounded-xl px-4 py-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-amber-500/10 border border-amber-500/25 text-amber-200">
+          <div className="flex items-start gap-2">
+            <AlertTriangle size={15} className="text-amber-400 shrink-0 mt-0.5" />
+            <span>
+              {!serverOnline
+                ? `Cloud database (MongoDB) is currently unreachable${syncError ? `: ${syncError}` : "."} Any memories added right now are saved on this device only and won't show on mobile until MongoDB is connected.`
+                : unsyncedCount > 0
+                  ? `${unsyncedCount} ${unsyncedCount === 1 ? "memory is" : "memories are"} saved on this device only. Click Sync to upload to MongoDB so mobile can see them.`
+                  : syncError}
+            </span>
+          </div>
+          {serverOnline && unsyncedCount > 0 && (
+            <button
+              type="button"
+              onClick={handleRefresh}
+              disabled={refreshing || syncingLocal}
+              className="shrink-0 bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 rounded-full px-3 py-1 font-medium transition-colors"
+            >
+              {syncingLocal ? "Syncing..." : "Sync to Cloud"}
+            </button>
+          )}
+        </div>
+      )}
 
       <GoldDivider />
 

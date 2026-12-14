@@ -68,6 +68,7 @@ export default function MemoryCard({ memory, onOpen }) {
     (memory.video && memory.video.includes("cloudinary.com"));
   const isLocal =
     isLocalBlobUrl(memory.image || "") || isLocalBlobUrl(memory.video || "");
+  const isDeviceOnly = String(memory.id || "").startsWith("m_");
 
   return (
     <motion.button
@@ -117,12 +118,12 @@ export default function MemoryCard({ memory, onOpen }) {
           <span className="text-ash text-xs tracking-widest">NO PHOTO YET</span>
         )}
 
-        {/* Storage badge */}
-        {(isCloudinary || isLocal) && (
-          <span className="absolute top-2 right-2 bg-black/60 backdrop-blur-sm rounded-full px-2 py-0.5 flex items-center gap-1 opacity-50 group-hover:opacity-90 transition-opacity">
-            <Cloud size={9} className={isCloudinary ? "text-gold" : "text-amber-400"} />
-            <span className={`text-[8px] tracking-widest ${isCloudinary ? "text-gold" : "text-amber-400"}`}>
-              {isCloudinary ? "CDN" : "LOCAL"}
+        {/* Storage / Sync badge */}
+        {(isDeviceOnly || isCloudinary || isLocal) && (
+          <span className="absolute top-2 right-2 bg-black/65 backdrop-blur-sm rounded-full px-2 py-0.5 flex items-center gap-1 opacity-75 group-hover:opacity-100 transition-opacity">
+            <Cloud size={9} className={isDeviceOnly || isLocal ? "text-amber-400" : "text-gold"} />
+            <span className={`text-[8px] tracking-widest ${isDeviceOnly || isLocal ? "text-amber-400" : "text-gold"}`}>
+              {isDeviceOnly ? "DEVICE ONLY" : isCloudinary ? "CDN" : "LOCAL"}
             </span>
           </span>
         )}

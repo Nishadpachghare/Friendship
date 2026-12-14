@@ -145,6 +145,37 @@ export async function compressImageForLocal(file) {
   return compressImage(file, 800, 0.65);
 }
 
+/**
+ * Compresses a Blob/File or data:image URL so the resulting base64 data URL
+ * stays safely under Vercel's 4.5MB serverless limit and MongoDB's 16MB doc limit.
+ */
+export async function compressImageForMongo(input, maxBytes = 900 * 1024) {
+  let blob = input;
+  if (typeof input === 'string' && input.startsWith('data:image/')) {
+    const res = await fetch(input);
+    blob = await res.blob();
+  }
+  if (!(blob instanceof Blob)) return typeof input === 'string' ? input : '';
+
+  const steps = [
+    [900, 0.72],
+    [720, 0.6],
+    [540, 0.5],
+  ];
+  for (const [maxPx, q] of steps) {
+    try {
+      const compressed = await compressImage(blob, maxPx, q);
+      if (compressed.size <= maxBytes) {
+        return await readFileAsDataUrl(compressed);
+      }
+      blob = compressed;
+    } catch {
+      break;
+    }
+  }
+  return readFileAsDataUrl(blob);
+}
+
 // ─── Unsigned preset helper ───────────────────────────────────────────────────
 async function tryUnsignedUpload(uploadUrl, file, preset, folder, resourceType) {
   const formData = new FormData();
@@ -222,10 +253,17 @@ function trySignedUpload(uploadUrl, file, folder, apiKey, apiSecret, resourceTyp
 async function storeLocally(file, resourceType, onProgress) {
   if (onProgress) onProgress(20);
 
-  // For images: compress aggressively so base64 stays small; videos stay in IndexedDB
+  // For images: compress aggressively so base64 stays < 900KB and syncs to MongoDB cleanly
   let blobToStore = file;
+  let mongoSafeDataUrl = '';
   if (resourceType === 'image' && (file instanceof File || file instanceof Blob)) {
-    try { blobToStore = await compressImageForLocal(file); } catch { blobToStore = file; }
+    try {
+      mongoSafeDataUrl = await compressImageForMongo(file);
+      const res = await fetch(mongoSafeDataUrl);
+      blobToStore = await res.blob();
+    } catch {
+      blobToStore = file;
+    }
   }
 
   if (onProgress) onProgress(60);
@@ -233,11 +271,15 @@ async function storeLocally(file, resourceType, onProgress) {
   try { await saveBlobToMediaDb(key, blobToStore); } catch {}
 
   let localUrl = `${LOCAL_BLOB_SCHEME}${key}`;
-  if (resourceType === 'image' && blobToStore.size <= 1.5 * 1024 * 1024) {
-    try {
-      localUrl = await readFileAsDataUrl(blobToStore);
-    } catch {
-      localUrl = `${LOCAL_BLOB_SCHEME}${key}`;
+  if (resourceType === 'image') {
+    if (mongoSafeDataUrl && mongoSafeDataUrl.length <= 1.5 * 1024 * 1024) {
+      localUrl = mongoSafeDataUrl;
+    } else if (blobToStore.size <= 1.5 * 1024 * 1024) {
+      try {
+        localUrl = await readFileAsDataUrl(blobToStore);
+      } catch {
+        localUrl = `${LOCAL_BLOB_SCHEME}${key}`;
+      }
     }
   }
 
