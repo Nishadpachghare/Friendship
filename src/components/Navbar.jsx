@@ -1,5 +1,5 @@
-import React, { useState, useRef } from 'react'
-import { NavLink, useNavigate } from 'react-router-dom'
+import React, { useState, useRef, useEffect } from 'react'
+import { NavLink, useNavigate, useLocation } from 'react-router-dom'
 import { Menu, X, LogOut, ChevronDown, Calendar, ShieldAlert, Sparkles, Camera, Gamepad2, BarChart3 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext.jsx'
 import { STORY_META } from '../data/seedData.js'
@@ -34,6 +34,26 @@ export default function Navbar() {
   const timeoutRef = useRef(null)
   const { user, logout } = useAuth()
   const navigate = useNavigate()
+  const { pathname } = useLocation()
+
+  useEffect(() => {
+    setOpen(false)
+    setActiveDropdown(null)
+  }, [pathname])
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setOpen(false)
+        setActiveDropdown(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      if (timeoutRef.current) clearTimeout(timeoutRef.current)
+    }
+  }, [])
 
   function handleLogout() {
     setOpen(false)
@@ -74,7 +94,9 @@ export default function Navbar() {
 
           {CATEGORIES.map((cat) => {
             const isDropdownActive = activeDropdown === cat.label
-            const isChildActive = cat.links.some((l) => window.location.pathname === l.to)
+            const isChildActive = cat.links.some(
+              (l) => pathname === l.to || pathname.startsWith(l.to + '/')
+            )
 
             return (
               <div
@@ -84,6 +106,9 @@ export default function Navbar() {
                 onMouseLeave={handleMouseLeave}
               >
                 <button
+                  type="button"
+                  onClick={() => setActiveDropdown((prev) => (prev === cat.label ? null : cat.label))}
+                  aria-expanded={isDropdownActive}
                   className={`flex items-center gap-1 text-sm font-medium tracking-wide transition-colors ${
                     isDropdownActive || isChildActive ? 'text-gold' : 'text-parchment/70 hover:text-gold'
                   }`}
@@ -91,7 +116,7 @@ export default function Navbar() {
                   {cat.label}
                   <ChevronDown
                     size={14}
-                    className={`transition-transform duration-250 ${isDropdownActive ? 'rotate-180' : ''}`}
+                    className={`transition-transform duration-200 ${isDropdownActive ? 'rotate-180' : ''}`}
                   />
                 </button>
 
@@ -100,7 +125,7 @@ export default function Navbar() {
                     <div className="absolute top-0 left-1/2 -translate-x-1/2 -translate-y-1 w-2.5 h-2.5 rotate-45 glass border-t border-l border-gold/20" />
                     {cat.links.map((link) => {
                       const LinkIcon = link.icon
-                      const isLinkActive = window.location.pathname === link.to
+                      const isLinkActive = pathname === link.to || pathname.startsWith(link.to + '/')
                       return (
                         <NavLink
                           key={link.to}
@@ -151,9 +176,11 @@ export default function Navbar() {
 
         {/* Mobile menu button */}
         <button
+          type="button"
           className="lg:hidden text-gold p-1 hover:bg-gold/5 rounded"
           onClick={() => setOpen((o) => !o)}
           aria-label="Toggle menu"
+          aria-expanded={open}
         >
           {open ? <X size={24} /> : <Menu size={24} />}
         </button>

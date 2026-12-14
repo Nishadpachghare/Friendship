@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, Plus, Trash2, Cloud, Database } from "lucide-react";
+import { X, Plus, Trash2, Database, WifiOff } from "lucide-react";
 import { useData } from "../context/DataContext.jsx";
 import { MEMORY_CATEGORIES } from "../data/seedData.js";
 import MemoryCard from "../components/MemoryCard.jsx";
@@ -9,10 +9,21 @@ import GoldDivider from "../components/GoldDivider.jsx";
 import { getOptimizedCloudinaryUrl, isLocalBlobUrl, resolveLocalBlobUrl } from "../utils/cloudinary.js";
 
 export default function Memories() {
-  const { memories, addMemory, deleteMemory } = useData();
+  const { memories, addMemory, deleteMemory, serverOnline } = useData();
   const [filter, setFilter] = useState("All");
   const [open, setOpen] = useState(null);
   const [showAdd, setShowAdd] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  useEffect(() => {
+    setConfirmDelete(false);
+    if (!open) return;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") setOpen(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open]);
 
   const filtered = useMemo(
     () =>
@@ -63,9 +74,15 @@ export default function Memories() {
           </p>
           <h1 className="font-display text-4xl sm:text-5xl gold-text-anim flex flex-wrap items-center gap-3">
             <span>Memory Gallery</span>
-            <span className="text-[10px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-full font-sans tracking-wide flex items-center gap-1 font-normal">
-              <Database size={10} /> MongoDB
-            </span>
+            {serverOnline ? (
+              <span className="text-[10px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-full font-sans tracking-wide flex items-center gap-1 font-normal">
+                <Database size={10} /> MongoDB
+              </span>
+            ) : (
+              <span className="text-[10px] text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2.5 py-1 rounded-full font-sans tracking-wide flex items-center gap-1 font-normal">
+                <WifiOff size={10} /> Local Mode
+              </span>
+            )}
           </h1>
         </div>
         <button
@@ -101,7 +118,7 @@ export default function Memories() {
       ) : (
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {filtered.map((m) => (
-            <MemoryCard key={m.id} memory={m} onOpen={setOpen} />
+            <MemoryCard key={m.id || m._id} memory={m} onOpen={setOpen} />
           ))}
         </div>
       )}
@@ -116,7 +133,9 @@ export default function Memories() {
             onClick={() => setOpen(null)}
           >
             <button
+              type="button"
               onClick={() => setOpen(null)}
+              aria-label="Close memory preview"
               className="absolute top-6 right-6 text-parchment hover:text-gold"
             >
               <X size={26} />
@@ -124,6 +143,7 @@ export default function Memories() {
             <motion.div
               initial={{ scale: 0.94, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.94, opacity: 0 }}
               onClick={(e) => e.stopPropagation()}
               className="max-w-2xl w-full text-center"
             >
@@ -155,23 +175,45 @@ export default function Memories() {
               {open.addedBy && (
                 <p className="text-ash text-xs mt-1">added by {open.addedBy}</p>
               )}
-              <button
-                onClick={() => {
-                  deleteMemory(open.id);
-                  setOpen(null);
-                }}
-                className="mt-5 inline-flex items-center gap-2 bg-red-500/85 hover:bg-red-500 text-white text-sm rounded-full px-4 py-2 transition-colors"
-              >
-                <Trash2 size={14} /> Delete this memory
-              </button>
+              {confirmDelete ? (
+                <div className="mt-5 flex items-center justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      deleteMemory(open.id || open._id);
+                      setOpen(null);
+                    }}
+                    className="inline-flex items-center gap-2 bg-red-600 hover:bg-red-500 text-white text-sm rounded-full px-4 py-2 transition-colors"
+                  >
+                    <Trash2 size={14} /> Confirm delete
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(false)}
+                    className="text-sm text-parchment/70 hover:text-gold border border-gold/25 rounded-full px-4 py-2 transition-colors"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  className="mt-5 inline-flex items-center gap-2 bg-red-500/85 hover:bg-red-500 text-white text-sm rounded-full px-4 py-2 transition-colors"
+                >
+                  <Trash2 size={14} /> Delete this memory
+                </button>
+              )}
             </motion.div>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {showAdd && (
-        <AddMemoryModal onClose={() => setShowAdd(false)} onSave={addMemory} />
-      )}
+      <AnimatePresence>
+        {showAdd && (
+          <AddMemoryModal onClose={() => setShowAdd(false)} onSave={addMemory} />
+        )}
+      </AnimatePresence>
     </div>
   );
 }

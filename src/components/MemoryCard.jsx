@@ -22,7 +22,7 @@ export default function MemoryCard({ memory, onOpen }) {
       if (memory.image) {
         if (isLocalBlobUrl(memory.image)) {
           const url = await resolveLocalBlobUrl(memory.image);
-          if (!cancelled) { setResolvedImage(url); objUrls.push(url); }
+          if (!cancelled) { setResolvedImage(url); if (url) objUrls.push(url); }
         } else {
           if (!cancelled) setResolvedImage(
             memory.image.includes("cloudinary.com")
@@ -30,16 +30,20 @@ export default function MemoryCard({ memory, onOpen }) {
               : memory.image
           );
         }
+      } else if (!cancelled) {
+        setResolvedImage("");
       }
 
       // Video
       if (memory.video) {
         if (isLocalBlobUrl(memory.video)) {
           const url = await resolveLocalBlobUrl(memory.video);
-          if (!cancelled) { setResolvedVideo(url); objUrls.push(url); }
+          if (!cancelled) { setResolvedVideo(url); if (url) objUrls.push(url); }
         } else {
           if (!cancelled) setResolvedVideo(memory.video);
         }
+      } else if (!cancelled) {
+        setResolvedVideo("");
       }
     }
 
@@ -65,15 +69,14 @@ export default function MemoryCard({ memory, onOpen }) {
   const isLocal =
     isLocalBlobUrl(memory.image || "") || isLocalBlobUrl(memory.video || "");
 
-  const cardImageSrc = isVideo ? (thumbnailSrc || resolvedVideo) : resolvedImage;
-
   return (
     <motion.button
+      type="button"
       onClick={() => onOpen(memory)}
       whileHover={{ y: -4 }}
-      className="glass rounded-xl overflow-hidden text-left group"
+      className="glass rounded-xl overflow-hidden text-left group w-full h-full flex flex-col"
     >
-      <div className="aspect-[4/3] bg-ink2 flex items-center justify-center overflow-hidden relative">
+      <div className="aspect-[4/3] w-full bg-ink2 flex items-center justify-center overflow-hidden relative shrink-0">
         {isVideo && thumbnailSrc ? (
           <>
             <img

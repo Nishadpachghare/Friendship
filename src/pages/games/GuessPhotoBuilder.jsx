@@ -79,8 +79,14 @@ export default function GuessPhotoBuilder() {
   function setOption(index, value) {
     setForm((prev) => {
       const options = [...prev.options];
+      const oldVal = (options[index] || "").trim();
       options[index] = value;
-      return { ...prev, options };
+      const cleaned = options.map((o) => o.trim()).filter(Boolean);
+      const nextAnswer =
+        prev.answer && oldVal === prev.answer.trim() && !cleaned.includes(prev.answer.trim())
+          ? ""
+          : prev.answer;
+      return { ...prev, options, answer: nextAnswer };
     });
   }
 
@@ -120,14 +126,15 @@ export default function GuessPhotoBuilder() {
   async function handleSubmit(e) {
     e.preventDefault();
     const prompt = form.prompt.trim() || "Where was this?";
-    const options = form.options.map((o) => o.trim()).filter(Boolean);
+    const rawOptions = form.options.map((o) => o.trim()).filter(Boolean);
+    const options = Array.from(new Set(rawOptions));
 
     if (!imageFile && !imagePreview && !editingId) {
       setError("Please upload a photo for this round.");
       return;
     }
     if (options.length < 2) {
-      setError("Add at least 2 answer options.");
+      setError("Add at least 2 distinct answer options.");
       return;
     }
     if (!form.answer.trim()) {
@@ -143,6 +150,7 @@ export default function GuessPhotoBuilder() {
     if (imageFile) {
       setIsUploading(true);
       setUploadProgress(0);
+      setError("");
       try {
         const uploadResult = await uploadToCloudinary(imageFile, {
           resourceType: "image",
@@ -156,7 +164,7 @@ export default function GuessPhotoBuilder() {
         return;
       }
     } else if (editingId) {
-      const existing = guessPhotoRounds.find((r) => r.id === editingId);
+      const existing = guessPhotoRounds.find((r) => r.id === editingId || r._id === editingId);
       finalImageUrl = existing?.image || "";
     }
 
@@ -168,12 +176,29 @@ export default function GuessPhotoBuilder() {
       addedBy: user?.displayName,
     };
 
-    if (editingId) {
-      updateGuessPhotoRound(editingId, payload);
-    } else {
-      addGuessPhotoRound(payload);
+    setIsUploading(true);
+    setError("");
+    try {
+      if (editingId) {
+        await updateGuessPhotoRound(editingId, payload);
+      } else {
+        await addGuessPhotoRound(payload);
+      }
+      resetForm();
+    } catch (err) {
+      setError(err?.message || "Could not save round. Make sure the backend is running.");
+      setIsUploading(false);
     }
-    resetForm();
+  }
+
+  async function handleDelete(id) {
+    setError("");
+    try {
+      await deleteGuessPhotoRound(id);
+      if (editingId === id) resetForm();
+    } catch (err) {
+      setError(err?.message || "Could not delete round.");
+    }
   }
 
   function startEdit(round) {
@@ -292,17 +317,17 @@ export default function GuessPhotoBuilder() {
             value={form.answer}
             disabled={isUploading}
             onChange={(e) => setForm((p) => ({ ...p, answer: e.target.value }))}
-            className="w-full bg-ink/60 border border-gold/25 rounded-lg px-3 py-2 text-parchment disabled:opacity-50"
+            className="w-full bg-ink/90 border border-gold/25 rounded-lg px-3 py-2 text-parchment disabled:opacity-50"
+            style={{ backgroundColor: "#0d0b07" }}
           >
-            <option value="">Select correct answer...</option>
-            {form.options
-              .map((o) => o.trim())
-              .filter(Boolean)
-              .map((o) => (
-                <option key={o} value={o}>
-                  {o}
-                </option>
-              ))}
+            <option value="" style={{ backgroundColor: "#0d0b07" }}>Select correct answer...</option>
+            {Array.from(
+              new Set(form.options.map((o) => o.trim()).filter(Boolean))
+            ).map((o) => (
+              <option key={o} value={o} style={{ backgroundColor: "#0d0b07" }}>
+                {o}
+              </option>
+            ))}
           </select>
         </div>
 
@@ -378,7 +403,7 @@ export default function GuessPhotoBuilder() {
           <div className="space-y-3">
             {guessPhotoRounds.map((round, i) => (
               <motion.div
-                key={round.id}
+                key={round.id || round._id || i}
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: i * 0.04 }}
@@ -396,9 +421,9 @@ export default function GuessPhotoBuilder() {
                       {round.prompt || "Where was this?"}
                     </p>
                     <ul className="mt-2 space-y-1">
-                      {round.options.map((opt) => (
+                      {round.options.map((opt, idx) => (
                         <li
-                          key={opt}
+                          key={`${opt}-${idx}`}
                           className={`text-xs sm:text-sm ${
                             opt === round.answer
                               ? "text-gold"
@@ -418,6 +443,7 @@ export default function GuessPhotoBuilder() {
                   </div>
                   <div className="flex gap-2 shrink-0">
                     <button
+                      type="button"
                       onClick={() => startEdit(round)}
                       aria-label="Edit round"
                       className="text-ash hover:text-gold p-1.5"
@@ -425,7 +451,8 @@ export default function GuessPhotoBuilder() {
                       <Pencil size={16} />
                     </button>
                     <button
-                      onClick={() => deleteGuessPhotoRound(round.id)}
+                      type="button"
+                      onClick={() => handleDelete(round.id || round._id)}
                       aria-label="Delete round"
                       className="text-ash hover:text-red-400 p-1.5"
                     >

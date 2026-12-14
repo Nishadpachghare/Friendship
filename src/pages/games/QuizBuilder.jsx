@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
-import { Plus, Trash2, Pencil, Play } from "lucide-react";
+import { Plus, Trash2, Pencil, Play, Loader2 } from "lucide-react";
 import { useData } from "../../context/DataContext.jsx";
 import { useAuth } from "../../context/AuthContext.jsx";
 import GoldDivider from "../../components/GoldDivider.jsx";
@@ -18,33 +18,42 @@ export default function QuizBuilder() {
   const { user } = useAuth();
   const [form, setForm] = useState(EMPTY_FORM);
   const [editingId, setEditingId] = useState(null);
+  const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState("");
 
   function setOption(index, value) {
     setForm((prev) => {
       const options = [...prev.options];
+      const oldVal = (options[index] || "").trim();
       options[index] = value;
-      return { ...prev, options };
+      const cleaned = options.map((o) => o.trim()).filter(Boolean);
+      const nextAnswer =
+        prev.answer && oldVal === prev.answer.trim() && !cleaned.includes(prev.answer.trim())
+          ? ""
+          : prev.answer;
+      return { ...prev, options, answer: nextAnswer };
     });
   }
 
   function resetForm() {
     setForm(EMPTY_FORM);
     setEditingId(null);
+    setIsSaving(false);
     setError("");
   }
 
-  function handleSubmit(e) {
+  async function handleSubmit(e) {
     e.preventDefault();
     const question = form.question.trim();
-    const options = form.options.map((o) => o.trim()).filter(Boolean);
+    const rawOptions = form.options.map((o) => o.trim()).filter(Boolean);
+    const options = Array.from(new Set(rawOptions));
 
     if (!question) {
       setError("Please enter a question.");
       return;
     }
     if (options.length < 2) {
-      setError("Add at least 2 options.");
+      setError("Add at least 2 distinct options.");
       return;
     }
     if (!form.answer.trim()) {
@@ -63,12 +72,29 @@ export default function QuizBuilder() {
       addedBy: user?.displayName,
     };
 
-    if (editingId) {
-      updateQuizQuestion(editingId, payload);
-    } else {
-      addQuizQuestion(payload);
+    setIsSaving(true);
+    setError("");
+    try {
+      if (editingId) {
+        await updateQuizQuestion(editingId, payload);
+      } else {
+        await addQuizQuestion(payload);
+      }
+      resetForm();
+    } catch (err) {
+      setError(err?.message || "Could not save question. Make sure the backend is running.");
+      setIsSaving(false);
     }
-    resetForm();
+  }
+
+  async function handleDelete(id) {
+    setError("");
+    try {
+      await deleteQuizQuestion(id);
+      if (editingId === id) resetForm();
+    } catch (err) {
+      setError(err?.message || "Could not delete question.");
+    }
   }
 
   function startEdit(q) {
@@ -139,18 +165,19 @@ export default function QuizBuilder() {
           </label>
           <select
             value={form.answer}
+            disabled={isSaving}
             onChange={(e) => setForm((p) => ({ ...p, answer: e.target.value }))}
-            className="w-full bg-ink/60 border border-gold/25 rounded-lg px-3 py-2 text-parchment"
+            className="w-full bg-ink/90 border border-gold/25 rounded-lg px-3 py-2 text-parchment disabled:opacity-50"
+            style={{ backgroundColor: "#0d0b07" }}
           >
-            <option value="">Select correct answer...</option>
-            {form.options
-              .map((o) => o.trim())
-              .filter(Boolean)
-              .map((o) => (
-                <option key={o} value={o}>
-                  {o}
-                </option>
-              ))}
+            <option value="" style={{ backgroundColor: "#0d0b07" }}>Select correct answer...</option>
+            {Array.from(
+              new Set(form.options.map((o) => o.trim()).filter(Boolean))
+            ).map((o) => (
+              <option key={o} value={o} style={{ backgroundColor: "#0d0b07" }}>
+                {o}
+              </option>
+            ))}
           </select>
         </div>
 
@@ -159,10 +186,11 @@ export default function QuizBuilder() {
         <div className="flex flex-wrap gap-3">
           <button
             type="submit"
-            className="inline-flex items-center gap-2 bg-gold hover:bg-gold-light text-ink font-medium rounded-lg px-5 py-2.5 transition-colors"
+            disabled={isSaving}
+            className="inline-flex items-center gap-2 bg-gold hover:bg-gold-light disabled:opacity-50 text-ink font-medium rounded-lg px-5 py-2.5 transition-colors"
           >
-            <Plus size={16} />
-            {editingId ? "Update question" : "Add question"}
+            {isSaving ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
+            {isSaving ? "Saving..." : editingId ? "Update question" : "Add question"}
           </button>
           {editingId && (
             <button
@@ -199,7 +227,7 @@ export default function QuizBuilder() {
           <div className="space-y-3">
             {quizQuestions.map((q, i) => (
               <motion.div
-                key={q.id}
+                key={q.id || q._id || i}
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ delay: i * 0.04 }}
@@ -214,9 +242,9 @@ export default function QuizBuilder() {
                       {q.question}
                     </p>
                     <ul className="mt-2 space-y-1">
-                      {q.options.map((opt) => (
+                      {q.options.map((opt, idx) => (
                         <li
-                          key={opt}
+                          key={`${opt}-${idx}`}
                           className={`text-xs sm:text-sm ${
                             opt === q.answer
                               ? "text-gold"
@@ -234,6 +262,7 @@ export default function QuizBuilder() {
                   </div>
                   <div className="flex gap-2 shrink-0">
                     <button
+                      type="button"
                       onClick={() => startEdit(q)}
                       aria-label="Edit question"
                       className="text-ash hover:text-gold p-1.5"
@@ -241,7 +270,8 @@ export default function QuizBuilder() {
                       <Pencil size={16} />
                     </button>
                     <button
-                      onClick={() => deleteQuizQuestion(q.id)}
+                      type="button"
+                      onClick={() => handleDelete(q.id || q._id)}
                       aria-label="Delete question"
                       className="text-ash hover:text-red-400 p-1.5"
                     >

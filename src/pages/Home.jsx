@@ -65,15 +65,21 @@ export default function Home() {
   const [isPlaying, setIsPlaying] = useState(false)
   const audioRef = useRef(null)
 
-  function toggleMusic() {
+  async function toggleMusic() {
     const audio = audioRef.current
     if (!audio) return
-    if (isPlaying) {
+    if (!audio.paused) {
       audio.pause()
+      setIsPlaying(false)
     } else {
-      audio.play()
+      try {
+        await audio.play()
+        setIsPlaying(true)
+      } catch (err) {
+        console.warn('Audio playback prevented or failed:', err)
+        setIsPlaying(false)
+      }
     }
-    setIsPlaying((prev) => !prev)
   }
 
   const filteredSections = SECTIONS.filter(
@@ -143,7 +149,15 @@ export default function Home() {
                 </p>
               </div>
               {/* Hidden audio element for local MP3 playback */}
-              <audio ref={audioRef} src="/jhol.mp3" preload="auto" loop />
+              <audio
+                ref={audioRef}
+                src="/jhol.mp3"
+                preload="auto"
+                loop
+                onPlay={() => setIsPlaying(true)}
+                onPause={() => setIsPlaying(false)}
+                onEnded={() => setIsPlaying(false)}
+              />
             </div>
           </div>
         </div>
@@ -180,7 +194,7 @@ export default function Home() {
       {/* Cards Grid */}
       <motion.div layout className="grid sm:grid-cols-2 gap-5">
         <AnimatePresence mode="popLayout">
-          {filteredSections.map((s, i) => {
+          {filteredSections.map((s) => {
             const Icon = s.icon
             return (
               <motion.div

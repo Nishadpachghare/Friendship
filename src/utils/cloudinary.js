@@ -95,6 +95,7 @@ export function getCloudinaryVideoThumbnail(videoUrl) {
 
 export function getOptimizedCloudinaryUrl(url, { width, quality = 'auto' } = {}) {
   if (!url || typeof url !== 'string' || !url.includes('cloudinary.com')) return url;
+  if (url.includes('/upload/f_auto')) return url;
   const transforms  = [`f_auto`, `q_${quality}`];
   if (width) transforms.push(`w_${width}`);
   const transformStr = transforms.join(',') + '/';
@@ -217,31 +218,39 @@ function trySignedUpload(uploadUrl, file, folder, apiKey, apiSecret, resourceTyp
   });
 }
 
-// ─── Local fallback: store blob in IndexedDB & return base64 data URL ─────────
+// ─── Local fallback: store blob in IndexedDB & return safe URL ────────────────
 async function storeLocally(file, resourceType, onProgress) {
   if (onProgress) onProgress(20);
 
-  // For images: compress first
+  // For images: compress aggressively so base64 stays small; videos stay in IndexedDB
   let blobToStore = file;
   if (resourceType === 'image' && (file instanceof File || file instanceof Blob)) {
-    try { blobToStore = await compressImage(file); } catch { blobToStore = file; }
+    try { blobToStore = await compressImageForLocal(file); } catch { blobToStore = file; }
   }
 
   if (onProgress) onProgress(60);
-  const dataUrl = await readFileAsDataUrl(blobToStore);
-  if (onProgress) onProgress(100);
-
   const key = `local_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   try { await saveBlobToMediaDb(key, blobToStore); } catch {}
 
+  let localUrl = `${LOCAL_BLOB_SCHEME}${key}`;
+  if (resourceType === 'image' && blobToStore.size <= 1.5 * 1024 * 1024) {
+    try {
+      localUrl = await readFileAsDataUrl(blobToStore);
+    } catch {
+      localUrl = `${LOCAL_BLOB_SCHEME}${key}`;
+    }
+  }
+
+  if (onProgress) onProgress(100);
+
   return {
-    url: dataUrl,
-    secure_url: dataUrl,
+    url: localUrl,
+    secure_url: localUrl,
     public_id: key,
     resource_type: resourceType,
     format: file.type?.split('/')[1] || '',
     storedLocally: true,
-    thumbnail_url: resourceType === 'video' ? '' : dataUrl,
+    thumbnail_url: resourceType === 'video' ? '' : localUrl,
   };
 }
 

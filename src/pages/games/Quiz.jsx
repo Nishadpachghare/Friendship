@@ -1,8 +1,7 @@
-import React, { useState } from 'react'
+import React, { useState, useRef, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Link } from 'react-router-dom'
 import { useData } from '../../context/DataContext.jsx'
-import GoldDivider from '../../components/GoldDivider.jsx'
 
 function verdict(pct) {
   if (pct < 30) return 'Are we even friends? \uD83D\uDC80'
@@ -18,20 +17,30 @@ export default function Quiz() {
   const [score, setScore] = useState(0)
   const [selected, setSelected] = useState(null)
   const [finished, setFinished] = useState(false)
+  const advanceTimerRef = useRef(null)
+
+  useEffect(() => {
+    return () => {
+      if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current)
+    }
+  }, [])
 
   const total = quizQuestions.length
-  const q = quizQuestions[step]
+  const safeStep = total > 0 ? Math.min(step, total - 1) : 0
+  const q = quizQuestions[safeStep]
   const pct = total > 0 ? Math.round((score / total) * 100) : 0
 
   function choose(option) {
     if (selected || !q) return
     setSelected(option)
     const correct = option === q.answer
-    setTimeout(() => {
+    if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current)
+    advanceTimerRef.current = setTimeout(() => {
+      advanceTimerRef.current = null
       const nextScore = correct ? score + 1 : score
       if (correct) setScore((s) => s + 1)
-      if (step + 1 < total) {
-        setStep((s) => s + 1)
+      if (safeStep + 1 < total) {
+        setStep(safeStep + 1)
         setSelected(null)
       } else {
         const finalPct = total > 0 ? Math.round((nextScore / total) * 100) : 0
@@ -51,6 +60,10 @@ export default function Quiz() {
   }
 
   function restartQuiz() {
+    if (advanceTimerRef.current) {
+      clearTimeout(advanceTimerRef.current)
+      advanceTimerRef.current = null
+    }
     setStep(0)
     setScore(0)
     setSelected(null)
@@ -199,19 +212,19 @@ export default function Quiz() {
         >
           👤 {player} <span className="text-[10px] opacity-60">✕</span>
         </button>
-        <span className="tracking-[0.3em]">QUESTION {step + 1} OF {total}</span>
+        <span className="tracking-[0.3em]">QUESTION {safeStep + 1} OF {total}</span>
       </div>
       <div className="w-full h-1 bg-ink2 rounded-full overflow-hidden mb-10">
         <motion.div
           className="h-full bg-gold"
-          animate={{ width: `${((step) / total) * 100}%` }}
+          animate={{ width: `${((safeStep + (selected ? 1 : 0)) / total) * 100}%` }}
           transition={{ duration: 0.4 }}
         />
       </div>
 
       <AnimatePresence mode="wait">
         <motion.div
-          key={q.id}
+          key={q.id || q._id || safeStep}
           initial={{ opacity: 0, x: 20 }}
           animate={{ opacity: 1, x: 0 }}
           exit={{ opacity: 0, x: -20 }}
@@ -219,17 +232,19 @@ export default function Quiz() {
         >
           <h2 className="font-display text-2xl sm:text-3xl text-parchment mb-8 text-center">{q.question}</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {q.options.map((opt) => {
+            {q.options.map((opt, idx) => {
               const isCorrect = selected && opt === q.answer
               const isWrong = selected === opt && opt !== q.answer
               return (
                 <button
-                  key={opt}
+                  key={`${opt}-${idx}`}
+                  type="button"
+                  disabled={Boolean(selected)}
                   onClick={() => choose(opt)}
                   className={`rounded-xl px-4 py-3 text-sm border transition-colors
                     ${isCorrect ? 'bg-gold/20 border-gold text-gold' : ''}
                     ${isWrong ? 'bg-red-500/10 border-red-400/50 text-red-300' : ''}
-                    ${!selected ? 'border-gold/25 text-parchment/80 hover:border-gold/60' : ''}
+                    ${!selected ? 'border-gold/25 text-parchment/80 hover:border-gold/60' : !isCorrect && !isWrong ? 'border-gold/10 text-parchment/40' : ''}
                   `}
                 >
                   {opt}

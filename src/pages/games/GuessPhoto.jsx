@@ -9,12 +9,14 @@ export default function GuessPhoto() {
   const [player, setPlayer] = useState(null)
   const [round, setRound] = useState(0)
   const [answered, setAnswered] = useState(false)
+  const [selectedOpt, setSelectedOpt] = useState(null)
   const [correct, setCorrect] = useState(false)
   const [score, setScore] = useState(0)
   const [finished, setFinished] = useState(false)
 
   const total = guessPhotoRounds.length
-  const r = guessPhotoRounds[round]
+  const safeRound = total > 0 ? Math.min(round, total - 1) : 0
+  const r = guessPhotoRounds[safeRound]
   const [imageSrc, setImageSrc] = useState('')
 
   useEffect(() => {
@@ -46,6 +48,7 @@ export default function GuessPhoto() {
   function choose(opt) {
     if (answered || !r) return
     const isRight = opt === r.answer
+    setSelectedOpt(opt)
     setAnswered(true)
     setCorrect(isRight)
     if (isRight) setScore((s) => s + 1)
@@ -54,6 +57,7 @@ export default function GuessPhoto() {
   function restartGame() {
     setRound(0)
     setAnswered(false)
+    setSelectedOpt(null)
     setCorrect(false)
     setFinished(false)
     setScore(0)
@@ -65,19 +69,19 @@ export default function GuessPhoto() {
   }
 
   function next() {
-    if (round + 1 < total) {
-      setRound((n) => n + 1)
+    if (safeRound + 1 < total) {
+      setRound(safeRound + 1)
       setAnswered(false)
+      setSelectedOpt(null)
     } else {
-      const finalScore = correct ? score : score // score already updated in choose
-      const pct = total > 0 ? Math.round((finalScore / total) * 100) : 0
+      const pct = total > 0 ? Math.round((score / total) * 100) : 0
       setFinished(true)
       markGameUnlocked('guess-photo')
       saveGameScore({
         player: player || 'Anonymous',
         gameId: 'guess-photo',
         gameTitle: 'Guess The Memory',
-        score: finalScore,
+        score,
         total,
         percentage: pct,
         date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
@@ -261,15 +265,23 @@ export default function GuessPhoto() {
 
   return (
     <div className="max-w-md mx-auto px-5 sm:px-8 py-16 text-center">
-      <div className="flex items-center justify-between text-xs text-ash mb-6">
+      <div className="flex items-center justify-between text-xs text-ash mb-3">
         <button
+          type="button"
           onClick={changePlayer}
           title="Click to switch player"
           className="flex items-center gap-1.5 bg-gold/10 hover:bg-gold/20 border border-gold/25 text-gold px-3 py-1 rounded-full font-medium transition-colors cursor-pointer"
         >
           👤 {player} <span className="text-[10px] opacity-60">✕</span>
         </button>
-        <span className="tracking-[0.3em]">ROUND {round + 1} OF {total}</span>
+        <span className="tracking-[0.3em]">ROUND {safeRound + 1} OF {total}</span>
+      </div>
+      <div className="w-full h-1 bg-ink2 rounded-full overflow-hidden mb-6">
+        <motion.div
+          className="h-full bg-gold"
+          animate={{ width: `${((safeRound + (answered ? 1 : 0)) / total) * 100}%` }}
+          transition={{ duration: 0.4 }}
+        />
       </div>
 
       <div className="glass rounded-2xl aspect-square flex items-center justify-center overflow-hidden mb-8 relative">
@@ -292,18 +304,25 @@ export default function GuessPhoto() {
       </p>
 
       <div className="grid grid-cols-2 gap-3 mb-8">
-        {r.options.map((opt) => (
-          <button
-            key={opt}
-            onClick={() => choose(opt)}
-            className={`rounded-xl px-4 py-3 text-sm border transition-colors
-              ${answered && opt === r.answer ? 'bg-gold/20 border-gold text-gold' : ''}
-              ${!answered ? 'border-gold/25 text-parchment/80 hover:border-gold/60' : 'border-gold/10 text-parchment/40'}
-            `}
-          >
-            {opt}
-          </button>
-        ))}
+        {r.options.map((opt, idx) => {
+          const isCorrectOpt = answered && opt === r.answer
+          const isWrongSelected = answered && selectedOpt === opt && opt !== r.answer
+          return (
+            <button
+              key={`${opt}-${idx}`}
+              type="button"
+              disabled={answered}
+              onClick={() => choose(opt)}
+              className={`rounded-xl px-4 py-3 text-sm border transition-colors
+                ${isCorrectOpt ? 'bg-gold/20 border-gold text-gold' : ''}
+                ${isWrongSelected ? 'bg-red-500/10 border-red-400/50 text-red-300' : ''}
+                ${!answered ? 'border-gold/25 text-parchment/80 hover:border-gold/60' : !isCorrectOpt && !isWrongSelected ? 'border-gold/10 text-parchment/40' : ''}
+              `}
+            >
+              {opt}
+            </button>
+          )
+        })}
       </div>
 
       {answered && (
@@ -311,8 +330,8 @@ export default function GuessPhoto() {
           <p className={`text-sm mb-4 ${correct ? 'text-gold' : 'text-parchment/60'}`}>
             {correct ? 'Correct! \uD83C\uDF89' : `It was actually: ${r.answer}`}
           </p>
-          <button onClick={next} className="bg-gold hover:bg-gold-light text-ink rounded-full px-6 py-2.5 text-sm font-medium">
-            {round + 1 < total ? 'Next round' : 'Finish'}
+          <button type="button" onClick={next} className="bg-gold hover:bg-gold-light text-ink rounded-full px-6 py-2.5 text-sm font-medium">
+            {safeRound + 1 < total ? 'Next round' : 'Finish'}
           </button>
         </motion.div>
       )}

@@ -1,43 +1,79 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Dices, Trash2 } from 'lucide-react'
+import { Dices } from 'lucide-react'
 import { useData } from '../../context/DataContext.jsx'
+import { isLocalBlobUrl, resolveLocalBlobUrl } from '../../utils/cloudinary.js'
 
 export default function MemoryMachine() {
-  const { memories, timeline, deleteMemory, markGameUnlocked } = useData()
+  const { memories, timeline, markGameUnlocked } = useData()
   const [searching, setSearching] = useState(false)
   const [progress, setProgress] = useState(0)
   const [found, setFound] = useState(null)
+  const [foundMediaSrc, setFoundMediaSrc] = useState('')
+  const intervalRef = useRef(null)
 
   const pool = [...memories, ...timeline].filter(
-    (m) => (m.caption || m.text) && !String(m.caption || m.text).toLowerCase().includes('oiykjn')
+    (m) => m && (m.caption || m.text) && !String(m.caption || m.text).toLowerCase().includes('oiykjn')
   )
+
+  useEffect(() => {
+    return () => {
+      if (intervalRef.current) clearInterval(intervalRef.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!found) {
+      setFoundMediaSrc('')
+      return
+    }
+    let cancelled = false
+    let objUrl = ''
+    const raw = found.thumbnail || found.image || ''
+
+    async function load() {
+      if (!raw) {
+        if (!cancelled) setFoundMediaSrc('')
+        return
+      }
+      if (isLocalBlobUrl(raw)) {
+        objUrl = await resolveLocalBlobUrl(raw)
+        if (!cancelled) setFoundMediaSrc(objUrl)
+      } else {
+        if (!cancelled) setFoundMediaSrc(raw)
+      }
+    }
+
+    load()
+    return () => {
+      cancelled = true
+      if (objUrl) URL.revokeObjectURL(objUrl)
+    }
+  }, [found])
 
   function generate() {
     if (searching || pool.length === 0) return
+    if (intervalRef.current) clearInterval(intervalRef.current)
+
     setFound(null)
     setSearching(true)
     setProgress(0)
-    const interval = setInterval(() => {
-      setProgress((p) => {
-        if (p >= 100) {
-          clearInterval(interval)
-          const pick = pool[Math.floor(Math.random() * pool.length)]
-          setFound(pick)
-          setSearching(false)
-          markGameUnlocked('memory-machine')
-          return 100
-        }
-        return p + Math.random() * 22
-      })
-    }, 140)
-  }
 
-  function handleDelete() {
-    if (found && found.id && found.id.startsWith('m_')) {
-      deleteMemory(found.id)
-    }
-    setFound(null)
+    let current = 0
+    intervalRef.current = setInterval(() => {
+      current += 10 + Math.random() * 18
+      if (current >= 100) {
+        clearInterval(intervalRef.current)
+        intervalRef.current = null
+        setProgress(100)
+        const pick = pool[Math.floor(Math.random() * pool.length)]
+        setFound(pick)
+        setSearching(false)
+        markGameUnlocked('memory-machine')
+      } else {
+        setProgress(current)
+      }
+    }, 120)
   }
 
   return (
@@ -46,12 +82,19 @@ export default function MemoryMachine() {
       <h1 className="font-display text-3xl text-parchment mb-10">Random Memory Machine</h1>
 
       <button
+        type="button"
         onClick={generate}
-        disabled={searching}
+        disabled={searching || pool.length === 0}
         className="mx-auto flex items-center gap-2 bg-gold hover:bg-gold-light disabled:opacity-60 text-ink font-medium rounded-full px-8 py-4 text-sm tracking-wide cursor-pointer"
       >
         <Dices size={18} /> GENERATE A MEMORY
       </button>
+
+      {pool.length === 0 && (
+        <p className="text-ash text-sm italic mt-6">
+          No memories or timeline moments available yet.
+        </p>
+      )}
 
       <AnimatePresence mode="wait">
         {searching && (
@@ -70,16 +113,19 @@ export default function MemoryMachine() {
             animate={{ opacity: 1, y: 0 }}
             className="glass rounded-2xl p-8 mt-10 shadow-goldglow relative group"
           >
-            {found.id && found.id.startsWith('m_') && (
-              <button
-                onClick={handleDelete}
-                title="Delete this memory"
-                className="absolute top-4 right-4 text-ash hover:text-red-400 p-1.5 rounded-full hover:bg-red-500/10 transition-colors"
-              >
-                <Trash2 size={16} />
-              </button>
-            )}
             <p className="text-gold text-xs tracking-widest mb-3">FOUND ONE ❤️</p>
+            {foundMediaSrc && (
+              <div className="rounded-xl overflow-hidden mb-4 bg-ink2 max-h-56">
+                <img
+                  src={foundMediaSrc}
+                  alt={found.caption || found.title || 'Memory'}
+                  className="w-full h-full max-h-56 object-cover"
+                />
+              </div>
+            )}
+            {found.title && (
+              <p className="font-display text-xl text-gold mb-1">{found.title}</p>
+            )}
             <p className="text-ash text-xs mb-2">{found.date}</p>
             <p className="font-display italic text-xl text-parchment/90">"{found.caption || found.text}"</p>
           </motion.div>

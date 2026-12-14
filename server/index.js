@@ -24,6 +24,8 @@ app.get('/api/health', (_req, res) => res.json({ ok: true }));
 app.get('/health', (_req, res) => res.json({ ok: true }));
 
 let db;
+let timelineSeedPromise = null;
+let legacyMemoriesCleaned = false;
 
 async function connectDb() {
   const client = new MongoClient(URI);
@@ -76,9 +78,19 @@ app.get('/api/timeline', async (_req, res) => {
     let docs = await col.find({}).sort({ date: 1 }).toArray();
 
     if (docs.length === 0) {
-      console.log('🌱 Seeding timeline_events in MongoDB...');
-      const seedDocs = SEED_TIMELINE.map((item) => ({ ...item, createdAt: new Date() }));
-      await col.insertMany(seedDocs);
+      if (!timelineSeedPromise) {
+        timelineSeedPromise = (async () => {
+          const existing = await col.countDocuments();
+          if (existing === 0) {
+            console.log('🌱 Seeding timeline_events in MongoDB...');
+            const seedDocs = SEED_TIMELINE.map((item) => ({ ...item, createdAt: new Date() }));
+            await col.insertMany(seedDocs);
+          }
+        })().finally(() => {
+          timelineSeedPromise = null;
+        });
+      }
+      await timelineSeedPromise;
       docs = await col.find({}).sort({ date: 1 }).toArray();
     }
 
@@ -91,7 +103,17 @@ app.get('/api/timeline', async (_req, res) => {
 
 app.post('/api/timeline', async (req, res) => {
   try {
-    const doc = { ...req.body, createdAt: new Date() };
+    const { _id, id: _fId, ...rest } = req.body || {};
+    if (!rest.title || !String(rest.title).trim() || !rest.date) {
+      return res.status(400).json({ error: 'Title and date are required.' });
+    }
+    const doc = {
+      ...rest,
+      title: String(rest.title).trim(),
+      text: String(rest.text || '').trim(),
+      emoji: rest.emoji || '✨',
+      createdAt: new Date(),
+    };
     const result = await getCollection('timeline_events').insertOne(doc);
     res.status(201).json(toClient({ _id: result.insertedId, ...doc }));
   } catch (e) {
@@ -132,7 +154,10 @@ app.delete('/api/timeline/:id', async (req, res) => {
 app.get('/api/memories', async (_req, res) => {
   try {
     const col = getCollection('memories');
-    await col.deleteMany({ id: { $in: ['m1', 'm2', 'm3'] } }).catch(() => {});
+    if (!legacyMemoriesCleaned) {
+      legacyMemoriesCleaned = true;
+      await col.deleteMany({ id: { $in: ['m1', 'm2', 'm3'] } }).catch(() => {});
+    }
     const docs = await col.find({}).sort({ createdAt: -1 }).toArray();
     res.json(docs.map(toClient));
   } catch (e) {
@@ -144,15 +169,19 @@ app.get('/api/memories', async (_req, res) => {
 app.post('/api/memories', async (req, res) => {
   try {
     const body = req.body || {};
+    const caption = String(body.caption || '').trim();
+    if (!caption) {
+      return res.status(400).json({ error: 'Caption is required.' });
+    }
     const doc = {
-      caption: (body.caption || "").trim(),
+      caption,
       date: body.date || new Date().toISOString().split('T')[0],
-      category: body.category || "Random Moments",
-      image: body.image || "",
-      video: body.video || "",
-      mediaType: body.mediaType || (body.video ? "video" : body.image ? "image" : "image"),
-      thumbnail: body.thumbnail || body.image || "",
-      addedBy: body.addedBy || "Nishad",
+      category: body.category || 'Random Moments',
+      image: body.image || '',
+      video: body.video || '',
+      mediaType: body.mediaType || (body.video ? 'video' : body.image ? 'image' : 'image'),
+      thumbnail: body.thumbnail || body.image || '',
+      addedBy: body.addedBy || 'Nishad',
       createdAt: new Date(),
     };
     if (body.id) doc.id = body.id;
@@ -193,7 +222,11 @@ app.get('/api/quiz', async (_req, res) => {
 
 app.post('/api/quiz', async (req, res) => {
   try {
-    const doc = { ...req.body, createdAt: new Date() };
+    const { _id, id: _fId, ...rest } = req.body || {};
+    if (!rest.question || !Array.isArray(rest.options) || rest.options.length < 2 || !rest.answer) {
+      return res.status(400).json({ error: 'Question, at least 2 options, and answer are required.' });
+    }
+    const doc = { ...rest, createdAt: new Date() };
     const result = await getCollection('quiz_questions').insertOne(doc);
     res.status(201).json(toClient({ _id: result.insertedId, ...doc }));
   } catch (e) {
@@ -246,7 +279,11 @@ app.get('/api/guess-photo', async (_req, res) => {
 
 app.post('/api/guess-photo', async (req, res) => {
   try {
-    const doc = { ...req.body, createdAt: new Date() };
+    const { _id, id: _fId, ...rest } = req.body || {};
+    if (!Array.isArray(rest.options) || rest.options.length < 2 || !rest.answer) {
+      return res.status(400).json({ error: 'At least 2 options and an answer are required.' });
+    }
+    const doc = { ...rest, createdAt: new Date() };
     const result = await getCollection('guess_photo_rounds').insertOne(doc);
     res.status(201).json(toClient({ _id: result.insertedId, ...doc }));
   } catch (e) {
@@ -300,13 +337,20 @@ app.get('/api/scores', async (_req, res) => {
 
 app.post('/api/scores', async (req, res) => {
   try {
-    const doc = { ...req.body, createdAt: new Date() };
+    const { _id, id: _fId, ...rest } = req.body || {};
+    const doc = { ...rest, createdAt: new Date() };
     const result = await getCollection('game_scores').insertOne(doc);
     res.status(201).json(toClient({ _id: result.insertedId, ...doc }));
   } catch (e) {
     console.error('[API Error POST /api/scores]:', e);
     res.status(500).json({ error: e.message });
   }
+});
+
+// JSON error middleware
+app.use((err, _req, res, _next) => {
+  console.error('[API Unhandled Error]:', err);
+  res.status(500).json({ error: err?.message || 'Internal server error' });
 });
 
 // ── Start ──

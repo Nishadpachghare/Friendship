@@ -13,6 +13,7 @@ import {
   FUTURE_MEMORIES,
 } from "../data/seedData.js";
 import { quizApi, guessPhotoApi, scoresApi, timelineApi, memoriesApi, isServerReachable } from "../utils/api.js";
+import { isLocalBlobUrl, LOCAL_BLOB_SCHEME, deleteBlobFromMediaDb } from "../utils/cloudinary.js";
 
 const DataContext = createContext(null);
 const STORE_KEY = "ourstory_data_v1";
@@ -141,20 +142,46 @@ export function DataProvider({ children }) {
   // ── Fetch game data, timeline & memories from MongoDB Atlas ────────────────
   const refreshCloudData = useCallback(async (isInitial = false) => {
     if (isInitial) setGameDataLoading(true);
+
     try {
-      const [quiz, guessPhoto, scores, timelineEvents, memoriesData] = await Promise.all([
-        quizApi.getAll().catch(() => []),
-        guessPhotoApi.getAll().catch(() => []),
-        scoresApi.getAll().catch(() => []),
-        timelineApi.getAll().catch(() => []),
-        memoriesApi.getAll().catch(() => []),
+      const results = await Promise.allSettled([
+        quizApi.getAll(),
+        guessPhotoApi.getAll(),
+        scoresApi.getAll(),
+        timelineApi.getAll(),
+        memoriesApi.getAll(),
       ]);
-      setQuizQuestions(quiz);
-      setGuessPhotoRounds(guessPhoto);
-      setGameScores(scores);
-      setMongoTimeline(timelineEvents);
-      setMongoMemories(memoriesData);
-      setServerOnline(true);
+
+      const [quizRes, guessPhotoRes, scoresRes, timelineRes, memoriesRes] = results;
+      let anySuccess = false;
+
+      if (quizRes.status === "fulfilled") {
+        setQuizQuestions(Array.isArray(quizRes.value) ? quizRes.value : []);
+        anySuccess = true;
+      }
+      if (guessPhotoRes.status === "fulfilled") {
+        setGuessPhotoRounds(Array.isArray(guessPhotoRes.value) ? guessPhotoRes.value : []);
+        anySuccess = true;
+      }
+      if (scoresRes.status === "fulfilled") {
+        setGameScores(Array.isArray(scoresRes.value) ? scoresRes.value : []);
+        anySuccess = true;
+      }
+      if (timelineRes.status === "fulfilled") {
+        setMongoTimeline(Array.isArray(timelineRes.value) ? timelineRes.value : []);
+        anySuccess = true;
+      }
+      if (memoriesRes.status === "fulfilled") {
+        setMongoMemories(Array.isArray(memoriesRes.value) ? memoriesRes.value : []);
+        anySuccess = true;
+      }
+
+      if (anySuccess) {
+        setServerOnline(true);
+      } else {
+        const reachable = await isServerReachable();
+        setServerOnline(reachable);
+      }
     } catch (e) {
       console.error("Could not load MongoDB data:", e);
       setServerOnline(false);
@@ -194,35 +221,51 @@ export function DataProvider({ children }) {
           created,
           ...prev.filter((m) => m.id !== tempId && m._id !== tempId && m.id !== created.id),
         ]);
+        // Remove temp copy from local store once persisted in MongoDB
         setStore((prev) => ({
           ...prev,
-          memories: [
-            created,
-            ...prev.memories.filter((m) => m.id !== tempId && m._id !== tempId && m.id !== created.id),
-          ],
+          memories: prev.memories.filter((m) => m.id !== tempId && m._id !== tempId && m.id !== created.id),
         }));
-        console.log("✅ Memory successfully saved to MongoDB Atlas:", created);
+        setServerOnline(true);
+        return { ok: true, cloud: true, memory: created };
       }
+      return { ok: true, cloud: false, memory: tempMem };
     } catch (e) {
       console.error("addMemory MongoDB error:", e);
+      setMongoMemories((prev) => prev.filter((m) => m.id !== tempId && m._id !== tempId));
+      return { ok: true, cloud: false, memory: tempMem, error: e.message };
     }
   }, []);
 
   const deleteMemory = useCallback(async (memoryId) => {
     if (!memoryId) return;
+
+    // Clean up any local IndexedDB blobs associated with this memory
+    const target =
+      mongoMemories.find((m) => m && (m.id === memoryId || m._id === memoryId)) ||
+      store.memories.find((m) => m && (m.id === memoryId || m._id === memoryId));
+    if (target) {
+      for (const field of [target.image, target.video, target.thumbnail]) {
+        if (isLocalBlobUrl(field)) {
+          deleteBlobFromMediaDb(field.slice(LOCAL_BLOB_SCHEME.length));
+        }
+      }
+    }
+
     setStore((prev) => ({
       ...prev,
       memories: prev.memories.filter((m) => m && m.id !== memoryId && m._id !== memoryId),
     }));
     setMongoMemories((prev) => prev.filter((m) => m && m.id !== memoryId && m._id !== memoryId));
 
+    if (String(memoryId).startsWith("m_")) return;
+
     try {
       await memoriesApi.remove(memoryId);
-      console.log(`✅ Memory ${memoryId} deleted from MongoDB Atlas`);
     } catch (e) {
       console.error("deleteMemory MongoDB error:", e);
     }
-  }, []);
+  }, [mongoMemories, store.memories]);
 
   const addJoke = useCallback((joke) => {
     setStore((prev) => ({ ...prev, jokes: [{ ...joke, id: "j_" + Date.now() }, ...prev.jokes] }));
@@ -245,6 +288,12 @@ export function DataProvider({ children }) {
             a.date.localeCompare(b.date),
           ),
         );
+        // Remove temp local item once saved to MongoDB so it doesn't duplicate
+        setStore((prev) => ({
+          ...prev,
+          timeline: prev.timeline.filter((t) => t.id !== tempId),
+        }));
+        setServerOnline(true);
       }
     } catch (e) {
       console.error("addTimelineEvent MongoDB error:", e);
@@ -349,14 +398,25 @@ export function DataProvider({ children }) {
   const effectiveTimeline = useMemo(() => {
     if (mongoTimeline.length === 0) return store.timeline;
     const mongoIds = new Set(mongoTimeline.map((t) => t.id || t._id));
-    const localOnly = store.timeline.filter((t) => t && t.id && !mongoIds.has(t.id));
+    const mongoKeys = new Set(mongoTimeline.map((t) => `${t.date}::${(t.title || "").trim().toLowerCase()}`));
+    // Only include unsynced custom local events (t_...), never re-merge local seed TIMELINE items
+    const localOnly = store.timeline.filter(
+      (t) =>
+        t &&
+        typeof t.id === "string" &&
+        t.id.startsWith("t_") &&
+        !mongoIds.has(t.id) &&
+        !mongoKeys.has(`${t.date}::${(t.title || "").trim().toLowerCase()}`),
+    );
     return [...mongoTimeline, ...localOnly].sort((a, b) => a.date.localeCompare(b.date));
   }, [mongoTimeline, store.timeline]);
 
   const effectiveMemories = useMemo(() => {
     const realMongo = mongoMemories.filter((m) => m && m.id !== "m1" && m.id !== "m2" && m.id !== "m3");
     const mongoIds = new Set(realMongo.map((m) => m.id || m._id));
-    const localOnly = store.memories.filter((m) => m && m.id && m.id !== "m1" && m.id !== "m2" && m.id !== "m3" && !mongoIds.has(m.id));
+    const localOnly = store.memories.filter(
+      (m) => m && (m.id || m._id) && m.id !== "m1" && m.id !== "m2" && m.id !== "m3" && !mongoIds.has(m.id || m._id),
+    );
     return [...realMongo, ...localOnly];
   }, [mongoMemories, store.memories]);
 

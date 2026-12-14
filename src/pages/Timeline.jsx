@@ -1,6 +1,6 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, Plus, Database } from "lucide-react";
+import { X, Plus, Database, WifiOff } from "lucide-react";
 import { useData } from "../context/DataContext.jsx";
 import { STORY_META } from "../data/seedData.js";
 import GoldDivider from "../components/GoldDivider.jsx";
@@ -8,7 +8,8 @@ import GoldDivider from "../components/GoldDivider.jsx";
 // Helper to format date strings like YYYY-MM-DD into "August 12th, 2024"
 function formatTimelineDate(dateStr) {
   if (!dateStr) return "";
-  const parts = dateStr.split("-");
+  const cleanDate = String(dateStr).split("T")[0];
+  const parts = cleanDate.split("-");
   if (parts.length !== 3) return dateStr;
   const year = parts[0];
   const monthIndex = parseInt(parts[1], 10) - 1;
@@ -29,6 +30,10 @@ function formatTimelineDate(dateStr) {
     "December",
   ];
 
+  if (Number.isNaN(monthIndex) || Number.isNaN(day) || monthIndex < 0 || monthIndex > 11) {
+    return dateStr;
+  }
+
   let suffix = "th";
   if (day === 1 || day === 21 || day === 31) suffix = "st";
   else if (day === 2 || day === 22) suffix = "nd";
@@ -38,9 +43,11 @@ function formatTimelineDate(dateStr) {
 }
 
 export default function Timeline() {
-  const { timeline, addTimelineEvent } = useData();
+  const { timeline, addTimelineEvent, serverOnline } = useData();
   const [active, setActive] = useState(null);
   const [showForm, setShowForm] = useState(false);
+  const [formError, setFormError] = useState("");
+  const [isSaving, setIsSaving] = useState(false);
   const [form, setForm] = useState({
     title: "",
     emoji: "✨",
@@ -48,12 +55,38 @@ export default function Timeline() {
     text: "",
   });
 
-  function handleAdd(e) {
+  useEffect(() => {
+    if (!active && !showForm) return;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        setActive(null);
+        if (!isSaving) setShowForm(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, showForm, isSaving]);
+
+  async function handleAdd(e) {
     e.preventDefault();
-    if (!form.title.trim() || !form.date) return;
-    addTimelineEvent(form);
-    setForm({ title: "", emoji: "✨", date: "", text: "" });
-    setShowForm(false);
+    if (!form.title.trim() || !form.date) {
+      setFormError("Please add a title and date for this moment.");
+      return;
+    }
+    setFormError("");
+    setIsSaving(true);
+    try {
+      await addTimelineEvent({
+        title: form.title.trim(),
+        emoji: form.emoji.trim() || "✨",
+        date: form.date,
+        text: form.text.trim(),
+      });
+      setForm({ title: "", emoji: "✨", date: "", text: "" });
+      setShowForm(false);
+    } finally {
+      setIsSaving(false);
+    }
   }
 
   return (
@@ -68,9 +101,15 @@ export default function Timeline() {
         </div>
         <p className="text-sm text-ash font-medium flex items-center justify-center gap-2 mt-1">
           <span>A timeline of our beautiful journey together ✨</span>
-          <span className="text-[10px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full font-sans tracking-wide flex items-center gap-1">
-            <Database size={10} /> MongoDB
-          </span>
+          {serverOnline ? (
+            <span className="text-[10px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full font-sans tracking-wide flex items-center gap-1">
+              <Database size={10} /> MongoDB
+            </span>
+          ) : (
+            <span className="text-[10px] text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded-full font-sans tracking-wide flex items-center gap-1">
+              <WifiOff size={10} /> Local Mode
+            </span>
+          )}
         </p>
       </div>
 
@@ -83,10 +122,10 @@ export default function Timeline() {
         <div className="space-y-12">
           {timeline.map((t, i) => {
             const isEven = i % 2 === 0;
-            const isFirstMeet = t.title.toLowerCase().includes("meet");
+            const isFirstMeet = t.title?.trim().toLowerCase() === "first meet";
             return (
               <motion.div
-                key={t.id}
+                key={t.id || t._id || i}
                 initial={{ opacity: 0, y: 20 }}
                 whileInView={{ opacity: 1, y: 0 }}
                 viewport={{ once: true, margin: "-80px" }}
@@ -243,16 +282,24 @@ export default function Timeline() {
 
       <AnimatePresence>
         {active && (
-          <div
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm px-4"
             onClick={() => setActive(null)}
           >
-            <div
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 10 }}
               onClick={(e) => e.stopPropagation()}
-              className="glass rounded-2xl max-w-md w-full p-8 relative shadow-goldglow text-center anim-fade-in"
+              className="glass rounded-2xl max-w-md w-full p-8 relative shadow-goldglow text-center"
             >
               <button
+                type="button"
                 onClick={() => setActive(null)}
+                aria-label="Close timeline moment"
                 className="absolute top-4 right-4 text-ash hover:text-gold"
               >
                 <X size={20} />
@@ -267,24 +314,32 @@ export default function Timeline() {
               <p className="text-parchment font-display italic text-lg leading-relaxed">
                 "{active.text}"
               </p>
-            </div>
-          </div>
+            </motion.div>
+          </motion.div>
         )}
 
         {showForm && (
-          <div
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm px-4"
-            onClick={() => setShowForm(false)}
+            onClick={() => { if (!isSaving) setShowForm(false); }}
           >
-            <form
+            <motion.form
+              initial={{ opacity: 0, scale: 0.94, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 10 }}
               onClick={(e) => e.stopPropagation()}
               onSubmit={handleAdd}
-              className="glass rounded-2xl max-w-sm w-full p-8 relative space-y-4 anim-fade-in"
+              className="glass rounded-2xl max-w-sm w-full p-8 relative space-y-4"
             >
               <button
                 type="button"
                 onClick={() => setShowForm(false)}
-                className="absolute top-4 right-4 text-ash hover:text-gold"
+                disabled={isSaving}
+                aria-label="Close form"
+                className="absolute top-4 right-4 text-ash hover:text-gold disabled:opacity-40"
               >
                 <X size={20} />
               </button>
@@ -294,11 +349,13 @@ export default function Timeline() {
               <div className="flex gap-3">
                 <input
                   value={form.emoji}
+                  disabled={isSaving}
                   onChange={(e) => setForm({ ...form, emoji: e.target.value })}
                   className="w-16 bg-ink/60 border border-gold/25 rounded-lg px-3 py-2 text-center text-xl text-parchment"
                 />
                 <input
                   value={form.title}
+                  disabled={isSaving}
                   onChange={(e) => setForm({ ...form, title: e.target.value })}
                   placeholder="Title"
                   className="flex-1 bg-ink/60 border border-gold/25 rounded-lg px-3 py-2 text-parchment"
@@ -307,24 +364,29 @@ export default function Timeline() {
               <input
                 type="date"
                 value={form.date}
+                disabled={isSaving}
                 onChange={(e) => setForm({ ...form, date: e.target.value })}
+                style={{ colorScheme: "dark" }}
                 className="w-full bg-ink/60 border border-gold/25 rounded-lg px-3 py-2 text-parchment"
               />
               <textarea
                 value={form.text}
+                disabled={isSaving}
                 onChange={(e) => setForm({ ...form, text: e.target.value })}
                 placeholder="What happened?"
                 rows={3}
                 className="w-full bg-ink/60 border border-gold/25 rounded-lg px-3 py-2 text-parchment resize-none"
               />
+              {formError && <p className="text-xs text-red-400">{formError}</p>}
               <button
                 type="submit"
-                className="w-full bg-gold hover:bg-gold-light text-ink font-medium rounded-lg py-2.5 shadow-sm transition-colors"
+                disabled={isSaving}
+                className="w-full bg-gold hover:bg-gold-light disabled:opacity-50 text-ink font-medium rounded-lg py-2.5 shadow-sm transition-colors"
               >
-                Add to timeline
+                {isSaving ? "Saving..." : "Add to timeline"}
               </button>
-            </form>
-          </div>
+            </motion.form>
+          </motion.div>
         )}
       </AnimatePresence>
     </div>

@@ -1,5 +1,6 @@
 import React from 'react'
 import { motion } from 'framer-motion'
+import { Link } from 'react-router-dom'
 
 const LINES = [
   'No stupid conversations.',
@@ -52,6 +53,20 @@ export default function WhatIf() {
         >
           And honestly... I'm glad that's not our story. &hearts;
         </motion.p>
+
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ duration: 0.8, delay: 1 + LINES.length * 0.4 + 1.2 }}
+          className="mt-10"
+        >
+          <Link
+            to="/end"
+            className="inline-block text-xs tracking-[0.25em] uppercase text-gold/75 hover:text-gold border border-gold/25 hover:border-gold/50 rounded-full px-5 py-2 transition-colors"
+          >
+            Read the final note &rarr;
+          </Link>
+        </motion.div>
       </div>
     </div>
   )

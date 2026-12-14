@@ -3,12 +3,14 @@ import { X, ImagePlus, Video, Loader2, CheckCircle2, Sparkles, Calendar, Tag, Me
 import { motion, AnimatePresence } from "framer-motion";
 import { MEMORY_CATEGORIES } from "../data/seedData.js";
 import { useAuth } from "../context/AuthContext.jsx";
-import { createVideoThumbnail } from "../utils/videoThumbnail.js";
+import { createVideoThumbnail, blobToDataUrl } from "../utils/videoThumbnail.js";
 import { uploadToCloudinary, getCloudinaryVideoThumbnail } from "../utils/cloudinary.js";
 
 export default function AddMemoryModal({ onClose, onSave }) {
   const { user } = useAuth();
   const fileInputRef = useRef(null);
+  const fileGenIdRef = useRef(0);
+  const thumbBlobRef = useRef(null);
 
   const [caption, setCaption] = useState("");
   const [date, setDate] = useState("");
@@ -48,30 +50,39 @@ export default function AddMemoryModal({ onClose, onSave }) {
       setError(`That ${isVideo ? "video" : "photo"} is too large — try one under ${maxSizeMb}MB.`);
       return;
     }
+    const genId = ++fileGenIdRef.current;
     setError("");
+    thumbBlobRef.current = null;
     if (mediaPreview?.startsWith("blob:")) URL.revokeObjectURL(mediaPreview);
+    if (thumbnailPreview?.startsWith("blob:")) URL.revokeObjectURL(thumbnailPreview);
+    setThumbnailPreview("");
+
     const previewUrl = URL.createObjectURL(file);
     setMediaFile(file);
     setMediaType(isVideo ? "video" : "image");
     setMediaPreview(previewUrl);
 
     if (isVideo) {
-      if (thumbnailPreview?.startsWith("blob:")) URL.revokeObjectURL(thumbnailPreview);
-      setThumbnailPreview("");
       setIsGeneratingThumb(true);
       try {
         const thumb = await createVideoThumbnail(file);
-        if (thumb) setThumbnailPreview(URL.createObjectURL(thumb));
+        if (genId !== fileGenIdRef.current) return;
+        if (thumb) {
+          thumbBlobRef.current = thumb;
+          setThumbnailPreview(URL.createObjectURL(thumb));
+        }
       } catch { /* silent */ } finally {
-        setIsGeneratingThumb(false);
+        if (genId === fileGenIdRef.current) setIsGeneratingThumb(false);
       }
     } else {
-      if (thumbnailPreview?.startsWith("blob:")) URL.revokeObjectURL(thumbnailPreview);
-      setThumbnailPreview("");
+      setIsGeneratingThumb(false);
     }
   }
 
-  function handleFile(e) { processFile(e.target.files?.[0]); }
+  function handleFile(e) {
+    processFile(e.target.files?.[0]);
+    e.target.value = "";
+  }
 
   function handleDrop(e) {
     e.preventDefault();
@@ -110,6 +121,9 @@ export default function AddMemoryModal({ onClose, onSave }) {
         if (mediaType === "video") {
           finalVideoUrl = uploadResult.secure_url;
           finalThumbnailUrl = uploadResult.thumbnail_url || getCloudinaryVideoThumbnail(uploadResult.secure_url);
+          if (!finalThumbnailUrl && thumbBlobRef.current) {
+            finalThumbnailUrl = await blobToDataUrl(thumbBlobRef.current);
+          }
         } else {
           finalImageUrl = uploadResult.secure_url;
           if (isLocal) finalThumbnailUrl = uploadResult.secure_url;
@@ -126,7 +140,7 @@ export default function AddMemoryModal({ onClose, onSave }) {
       }
     }
 
-    onSave({
+    await onSave({
       caption: caption.trim(),
       date,
       category,
@@ -150,8 +164,9 @@ export default function AddMemoryModal({ onClose, onSave }) {
       ? mediaPreview
       : null;
 
+  const hasVideoFallback = mediaType === "video" && !thumbnailPreview && !!mediaPreview;
+
   return (
-    <AnimatePresence>
       <motion.div
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
@@ -215,24 +230,35 @@ export default function AddMemoryModal({ onClose, onSave }) {
                   isUploading ? "pointer-events-none" : ""
                 } ${isDragging ? "ring-2 ring-gold/60 scale-[1.01]" : ""}`}
                 style={{
-                  background: previewSrc
+                  background: (previewSrc || hasVideoFallback)
                     ? "transparent"
                     : "rgba(201,162,39,0.04)",
-                  border: `1.5px dashed ${isDragging ? "rgba(201,162,39,0.7)" : previewSrc ? "rgba(201,162,39,0.25)" : "rgba(201,162,39,0.2)"}`,
-                  minHeight: previewSrc ? 0 : "130px",
+                  border: `1.5px dashed ${isDragging ? "rgba(201,162,39,0.7)" : (previewSrc || hasVideoFallback) ? "rgba(201,162,39,0.25)" : "rgba(201,162,39,0.2)"}`,
+                  minHeight: (previewSrc || hasVideoFallback) ? 0 : "130px",
                 }}
                 onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
                 onDragLeave={() => setIsDragging(false)}
                 onDrop={handleDrop}
               >
-                {previewSrc ? (
+                {(previewSrc || hasVideoFallback) ? (
                   <div className="relative w-full">
-                    <img
-                      src={previewSrc}
-                      alt="Preview"
-                      className="w-full rounded-2xl object-cover"
-                      style={{ maxHeight: "220px", objectFit: "cover" }}
-                    />
+                    {previewSrc ? (
+                      <img
+                        src={previewSrc}
+                        alt="Preview"
+                        className="w-full rounded-2xl object-cover"
+                        style={{ maxHeight: "220px", objectFit: "cover" }}
+                      />
+                    ) : (
+                      <video
+                        src={mediaPreview}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className="w-full rounded-2xl object-cover bg-black"
+                        style={{ maxHeight: "220px", objectFit: "cover" }}
+                      />
+                    )}
                     {/* Overlay gradient */}
                     <div className="absolute inset-0 rounded-2xl" style={{ background: "linear-gradient(to top, rgba(0,0,0,0.6) 0%, transparent 50%)" }} />
                     {/* Media type badge */}
@@ -462,6 +488,5 @@ export default function AddMemoryModal({ onClose, onSave }) {
           </div>
         </motion.div>
       </motion.div>
-    </AnimatePresence>
   );
 }
