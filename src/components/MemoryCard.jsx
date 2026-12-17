@@ -7,6 +7,7 @@ import {
   isLocalBlobUrl,
   resolveLocalBlobUrl,
 } from "../utils/cloudinary.js";
+import { resolveApiMediaUrl } from "../utils/api.js";
 
 export default function MemoryCard({ memory, onOpen }) {
   const [resolvedImage, setResolvedImage] = useState("");
@@ -27,7 +28,7 @@ export default function MemoryCard({ memory, onOpen }) {
           if (!cancelled) setResolvedImage(
             memory.image.includes("cloudinary.com")
               ? getOptimizedCloudinaryUrl(memory.image, { width: 600, quality: "auto" })
-              : memory.image
+              : resolveApiMediaUrl(memory.image)
           );
         }
       } else if (!cancelled) {
@@ -40,7 +41,7 @@ export default function MemoryCard({ memory, onOpen }) {
           const url = await resolveLocalBlobUrl(memory.video);
           if (!cancelled) { setResolvedVideo(url); if (url) objUrls.push(url); }
         } else {
-          if (!cancelled) setResolvedVideo(memory.video);
+          if (!cancelled) setResolvedVideo(resolveApiMediaUrl(memory.video));
         }
       } else if (!cancelled) {
         setResolvedVideo("");
@@ -56,7 +57,9 @@ export default function MemoryCard({ memory, onOpen }) {
   }, [memory.image, memory.video]);
 
   const thumbnailSrc = useMemo(() => {
-    if (memory.thumbnail && !isLocalBlobUrl(memory.thumbnail)) return memory.thumbnail;
+    if (memory.thumbnail && !isLocalBlobUrl(memory.thumbnail)) {
+      return resolveApiMediaUrl(memory.thumbnail);
+    }
     if (resolvedVideo && resolvedVideo.includes("cloudinary.com"))
       return getCloudinaryVideoThumbnail(resolvedVideo);
     return "";

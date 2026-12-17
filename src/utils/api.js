@@ -16,6 +16,14 @@ const getApiBase = () => {
 
 const BASE = getApiBase();
 
+export function resolveApiMediaUrl(url) {
+  if (!url || typeof url !== 'string') return url;
+  if (url.startsWith('/api/') && BASE !== '/api') {
+    return `${BASE}${url.slice(4)}`;
+  }
+  return url;
+}
+
 async function request(method, path, body) {
   const opts = {
     method,

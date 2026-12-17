@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { Dices } from 'lucide-react'
 import { useData } from '../../context/DataContext.jsx'
 import { isLocalBlobUrl, resolveLocalBlobUrl } from '../../utils/cloudinary.js'
+import { resolveApiMediaUrl } from '../../utils/api.js'
 
 export default function MemoryMachine() {
   const { memories, timeline, markGameUnlocked } = useData()
@@ -40,7 +41,7 @@ export default function MemoryMachine() {
         objUrl = await resolveLocalBlobUrl(raw)
         if (!cancelled) setFoundMediaSrc(objUrl)
       } else {
-        if (!cancelled) setFoundMediaSrc(raw)
+        if (!cancelled) setFoundMediaSrc(resolveApiMediaUrl(raw))
       }
     }
 

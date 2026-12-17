@@ -7,6 +7,7 @@ import MemoryCard from "../components/MemoryCard.jsx";
 import AddMemoryModal from "../components/AddMemoryModal.jsx";
 import GoldDivider from "../components/GoldDivider.jsx";
 import { getOptimizedCloudinaryUrl, isLocalBlobUrl, resolveLocalBlobUrl } from "../utils/cloudinary.js";
+import { resolveApiMediaUrl } from "../utils/api.js";
 
 export default function Memories() {
   const {
@@ -71,7 +72,7 @@ export default function Memories() {
       } else if (raw.includes("cloudinary.com") && !open.video) {
         if (!cancelled) setOpenMediaSrc(getOptimizedCloudinaryUrl(raw, { quality: "auto" }));
       } else {
-        if (!cancelled) setOpenMediaSrc(raw);
+        if (!cancelled) setOpenMediaSrc(resolveApiMediaUrl(raw));
       }
     }
 

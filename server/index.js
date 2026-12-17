@@ -154,6 +154,19 @@ app.delete('/api/timeline/:id', async (req, res) => {
 });
 
 // ── Memories ──
+function sendDataUrl(res, dataUrl) {
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx === -1) return res.status(400).json({ error: 'Invalid media data' });
+  const header = dataUrl.slice(5, commaIdx);
+  const mime = header.split(';')[0] || 'application/octet-stream';
+  const base64Data = dataUrl.slice(commaIdx + 1);
+  const buffer = Buffer.from(base64Data, 'base64');
+  res.setHeader('Content-Type', mime);
+  res.setHeader('Content-Length', buffer.length);
+  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  return res.send(buffer);
+}
+
 app.get('/api/memories', async (_req, res) => {
   try {
     const col = getCollection('memories');
@@ -161,10 +174,79 @@ app.get('/api/memories', async (_req, res) => {
       legacyMemoriesCleaned = true;
       await col.deleteMany({ id: { $in: ['m1', 'm2', 'm3'] } }).catch(() => {});
     }
-    const docs = await col.find({}).sort({ createdAt: -1 }).toArray();
-    res.json(docs.map(toClient));
+    const docs = await col.aggregate([
+      { $sort: { createdAt: -1 } },
+      {
+        $project: {
+          caption: 1,
+          date: 1,
+          category: 1,
+          mediaType: 1,
+          addedBy: 1,
+          createdAt: 1,
+          id: 1,
+          image: {
+            $cond: [
+              { $eq: [{ $substrBytes: [{ $ifNull: ['$image', ''] }, 0, 5] }, 'data:'] },
+              '__INLINE__',
+              { $ifNull: ['$image', ''] },
+            ],
+          },
+          video: {
+            $cond: [
+              { $eq: [{ $substrBytes: [{ $ifNull: ['$video', ''] }, 0, 5] }, 'data:'] },
+              '__INLINE__',
+              { $ifNull: ['$video', ''] },
+            ],
+          },
+          thumbnail: {
+            $cond: [
+              { $eq: [{ $substrBytes: [{ $ifNull: ['$thumbnail', ''] }, 0, 5] }, 'data:'] },
+              '__INLINE__',
+              { $ifNull: ['$thumbnail', ''] },
+            ],
+          },
+        },
+      },
+    ]).toArray();
+
+    res.json(docs.map((doc) => {
+      const clientDoc = toClient(doc);
+      const refId = doc._id.toString();
+      if (clientDoc.image === '__INLINE__') clientDoc.image = `/api/memories/${refId}/media/image`;
+      if (clientDoc.video === '__INLINE__') clientDoc.video = `/api/memories/${refId}/media/video`;
+      if (clientDoc.thumbnail === '__INLINE__') clientDoc.thumbnail = `/api/memories/${refId}/media/thumbnail`;
+      return clientDoc;
+    }));
   } catch (e) {
     console.error('[API Error GET /api/memories]:', e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.get('/api/memories/:id/media/:field', async (req, res) => {
+  try {
+    const { id, field } = req.params;
+    if (!['image', 'thumbnail', 'video'].includes(field)) {
+      return res.status(400).json({ error: 'Invalid media field' });
+    }
+    const mediaDoc = await getCollection('memory_media').findOne({
+      memoryId: String(id),
+      field,
+    });
+    let value = mediaDoc?.dataUrl || '';
+    if (!value) {
+      const memDoc = await getCollection('memories').findOne(makeQuery(id), {
+        projection: { [field]: 1 },
+      });
+      value = memDoc?.[field] || '';
+    }
+    if (!value) return res.status(404).json({ error: 'Media not found' });
+    if (value.startsWith('data:')) return sendDataUrl(res, value);
+    if (value.startsWith('http://') || value.startsWith('https://')) return res.redirect(302, value);
+    return res.status(404).json({ error: 'Media unavailable' });
+  } catch (e) {
+    console.error('[API Error GET /api/memories/:id/media/:field]:', e);
     res.status(500).json({ error: e.message });
   }
 });
@@ -176,22 +258,49 @@ app.post('/api/memories', async (req, res) => {
     if (!caption) {
       return res.status(400).json({ error: 'Caption is required.' });
     }
+
+    const newId = new ObjectId();
+    const idStr = newId.toString();
+    let image = body.image || '';
+    let video = body.video || '';
+    let thumbnail = body.thumbnail || '';
+
+    const mediaOps = [];
+    if (typeof image === 'string' && image.startsWith('data:')) {
+      const sameThumb = thumbnail === image;
+      mediaOps.push({ memoryId: idStr, field: 'image', dataUrl: image, createdAt: new Date() });
+      image = `/api/memories/${idStr}/media/image`;
+      if (sameThumb) thumbnail = image;
+    }
+    if (typeof thumbnail === 'string' && thumbnail.startsWith('data:')) {
+      mediaOps.push({ memoryId: idStr, field: 'thumbnail', dataUrl: thumbnail, createdAt: new Date() });
+      thumbnail = `/api/memories/${idStr}/media/thumbnail`;
+    }
+    if (typeof video === 'string' && video.startsWith('data:')) {
+      mediaOps.push({ memoryId: idStr, field: 'video', dataUrl: video, createdAt: new Date() });
+      video = `/api/memories/${idStr}/media/video`;
+    }
+    if (mediaOps.length > 0) {
+      await getCollection('memory_media').insertMany(mediaOps);
+    }
+
     const doc = {
+      _id: newId,
       caption,
       date: body.date || new Date().toISOString().split('T')[0],
       category: body.category || 'Random Moments',
-      image: body.image || '',
-      video: body.video || '',
-      mediaType: body.mediaType || (body.video ? 'video' : body.image ? 'image' : 'image'),
-      thumbnail: body.thumbnail || body.image || '',
+      image,
+      video,
+      mediaType: body.mediaType || (video ? 'video' : 'image'),
+      thumbnail: thumbnail || image || '',
       addedBy: body.addedBy || 'Nishad',
       createdAt: new Date(),
     };
     if (body.id) doc.id = body.id;
 
-    const result = await getCollection('memories').insertOne(doc);
-    console.log('✅ Memory saved to MongoDB Atlas:', result.insertedId);
-    res.status(201).json(toClient({ _id: result.insertedId, ...doc }));
+    await getCollection('memories').insertOne(doc);
+    console.log('✅ Memory saved to MongoDB Atlas:', idStr);
+    res.status(201).json(toClient(doc));
   } catch (e) {
     console.error('[API Error POST /api/memories]:', e);
     res.status(500).json({ error: e.message });
@@ -201,7 +310,12 @@ app.post('/api/memories', async (req, res) => {
 app.delete('/api/memories/:id', async (req, res) => {
   try {
     const { id } = req.params;
+    const target = await getCollection('memories').findOne(makeQuery(id), { projection: { _id: 1, id: 1 } });
     await getCollection('memories').deleteOne(makeQuery(id));
+    const mediaIds = [String(id)];
+    if (target?._id) mediaIds.push(target._id.toString());
+    if (target?.id) mediaIds.push(String(target.id));
+    await getCollection('memory_media').deleteMany({ memoryId: { $in: mediaIds } }).catch(() => {});
     res.json({ ok: true });
   } catch (e) {
     console.error('[API Error DELETE /api/memories/:id]:', e);
