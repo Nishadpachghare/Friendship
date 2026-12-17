@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { X, Plus, Trash2, Database, WifiOff, RefreshCw, AlertTriangle } from "lucide-react";
 import { useData } from "../context/DataContext.jsx";
@@ -18,6 +18,7 @@ export default function Memories() {
     syncError,
     syncingLocal,
     unsyncedCount,
+    gameDataLoading,
     refreshNow,
   } = useData();
   const [filter, setFilter] = useState("All");
@@ -25,6 +26,8 @@ export default function Memories() {
   const [showAdd, setShowAdd] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(12);
+  const loadMoreRef = useRef(null);
 
   async function handleRefresh() {
     if (refreshing) return;
@@ -52,6 +55,30 @@ export default function Memories() {
         ? memories
         : memories.filter((m) => m.category === filter),
     [memories, filter],
+  );
+
+  useEffect(() => {
+    setVisibleCount(12);
+  }, [filter]);
+
+  useEffect(() => {
+    const el = loadMoreRef.current;
+    if (!el || visibleCount >= filtered.length) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setVisibleCount((prev) => Math.min(prev + 12, filtered.length));
+        }
+      },
+      { rootMargin: "300px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [visibleCount, filtered.length]);
+
+  const visibleMemories = useMemo(
+    () => filtered.slice(0, visibleCount),
+    [filtered, visibleCount],
   );
 
   const [openMediaSrc, setOpenMediaSrc] = useState("");
@@ -179,16 +206,42 @@ export default function Memories() {
         ))}
       </div>
 
-      {filtered.length === 0 ? (
+      {gameDataLoading && filtered.length === 0 ? (
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+          {Array.from({ length: 6 }).map((_, idx) => (
+            <div key={idx} className="glass rounded-xl overflow-hidden animate-pulse">
+              <div className="aspect-[4/3] w-full bg-gold/10" />
+              <div className="p-4 space-y-2.5">
+                <div className="h-3 w-24 rounded bg-gold/15" />
+                <div className="h-4 w-3/4 rounded bg-parchment/10" />
+                <div className="h-3 w-20 rounded bg-parchment/10" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : filtered.length === 0 ? (
         <p className="text-ash text-sm italic py-16 text-center">
           Nothing here yet -- add the first one.
         </p>
       ) : (
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          {filtered.map((m) => (
-            <MemoryCard key={m.id || m._id} memory={m} onOpen={setOpen} />
-          ))}
-        </div>
+        <>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
+            {visibleMemories.map((m) => (
+              <MemoryCard key={m.id || m._id} memory={m} onOpen={setOpen} />
+            ))}
+          </div>
+          {visibleCount < filtered.length && (
+            <div ref={loadMoreRef} className="mt-8 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((prev) => Math.min(prev + 12, filtered.length))}
+                className="text-xs tracking-widest uppercase text-gold border border-gold/30 hover:border-gold/60 rounded-full px-6 py-2.5 transition-colors"
+              >
+                Load more ({filtered.length - visibleCount} remaining)
+              </button>
+            </div>
+          )}
+        </>
       )}
 
       <AnimatePresence>

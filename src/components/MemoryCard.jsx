@@ -10,55 +10,61 @@ import {
 import { resolveApiMediaUrl } from "../utils/api.js";
 
 export default function MemoryCard({ memory, onOpen }) {
-  const [resolvedImage, setResolvedImage] = useState("");
-  const [resolvedVideo, setResolvedVideo] = useState("");
+  const [blobImage, setBlobImage] = useState("");
+  const [blobVideo, setBlobVideo] = useState("");
+  const [imgLoaded, setImgLoaded] = useState(false);
 
-  // Resolve localblob:// URLs to real object URLs
+  const syncImage = useMemo(() => {
+    if (!memory.image || isLocalBlobUrl(memory.image)) return "";
+    return memory.image.includes("cloudinary.com")
+      ? getOptimizedCloudinaryUrl(memory.image, { width: 600, quality: "auto" })
+      : resolveApiMediaUrl(memory.image);
+  }, [memory.image]);
+
+  const syncVideo = useMemo(() => {
+    if (!memory.video || isLocalBlobUrl(memory.video)) return "";
+    return resolveApiMediaUrl(memory.video);
+  }, [memory.video]);
+
+  // Only resolve asynchronously when using localblob:// IndexedDB entries
   useEffect(() => {
+    const needImgBlob = isLocalBlobUrl(memory.image);
+    const needVidBlob = isLocalBlobUrl(memory.video);
+    if (!needImgBlob && !needVidBlob) {
+      setBlobImage("");
+      setBlobVideo("");
+      return;
+    }
+
     let cancelled = false;
-    let objUrls = [];
+    const objUrls = [];
 
     async function resolve() {
-      // Image
-      if (memory.image) {
-        if (isLocalBlobUrl(memory.image)) {
-          const url = await resolveLocalBlobUrl(memory.image);
-          if (!cancelled) { setResolvedImage(url); if (url) objUrls.push(url); }
-        } else {
-          if (!cancelled) setResolvedImage(
-            memory.image.includes("cloudinary.com")
-              ? getOptimizedCloudinaryUrl(memory.image, { width: 600, quality: "auto" })
-              : resolveApiMediaUrl(memory.image)
-          );
-        }
-      } else if (!cancelled) {
-        setResolvedImage("");
+      if (needImgBlob) {
+        const url = await resolveLocalBlobUrl(memory.image);
+        if (!cancelled) { setBlobImage(url); if (url) objUrls.push(url); }
       }
-
-      // Video
-      if (memory.video) {
-        if (isLocalBlobUrl(memory.video)) {
-          const url = await resolveLocalBlobUrl(memory.video);
-          if (!cancelled) { setResolvedVideo(url); if (url) objUrls.push(url); }
-        } else {
-          if (!cancelled) setResolvedVideo(resolveApiMediaUrl(memory.video));
-        }
-      } else if (!cancelled) {
-        setResolvedVideo("");
+      if (needVidBlob) {
+        const url = await resolveLocalBlobUrl(memory.video);
+        if (!cancelled) { setBlobVideo(url); if (url) objUrls.push(url); }
       }
     }
 
     resolve();
-
     return () => {
       cancelled = true;
       objUrls.forEach((u) => URL.revokeObjectURL(u));
     };
   }, [memory.image, memory.video]);
 
+  const resolvedImage = syncImage || blobImage;
+  const resolvedVideo = syncVideo || blobVideo;
+
   const thumbnailSrc = useMemo(() => {
     if (memory.thumbnail && !isLocalBlobUrl(memory.thumbnail)) {
-      return resolveApiMediaUrl(memory.thumbnail);
+      return memory.thumbnail.includes("cloudinary.com")
+        ? getOptimizedCloudinaryUrl(memory.thumbnail, { width: 600, quality: "auto" })
+        : resolveApiMediaUrl(memory.thumbnail);
     }
     if (resolvedVideo && resolvedVideo.includes("cloudinary.com"))
       return getCloudinaryVideoThumbnail(resolvedVideo);
@@ -66,12 +72,17 @@ export default function MemoryCard({ memory, onOpen }) {
   }, [memory.thumbnail, resolvedVideo]);
 
   const isVideo = memory.mediaType === "video" || (!!memory.video && !memory.image);
+  const cardPhotoSrc = !isVideo ? (thumbnailSrc || resolvedImage) : "";
   const isCloudinary =
     (memory.image && memory.image.includes("cloudinary.com")) ||
     (memory.video && memory.video.includes("cloudinary.com"));
   const isLocal =
     isLocalBlobUrl(memory.image || "") || isLocalBlobUrl(memory.video || "");
   const isDeviceOnly = String(memory.id || "").startsWith("m_");
+
+  useEffect(() => {
+    setImgLoaded(false);
+  }, [cardPhotoSrc, thumbnailSrc]);
 
   return (
     <motion.button
@@ -83,11 +94,15 @@ export default function MemoryCard({ memory, onOpen }) {
       <div className="aspect-[4/3] w-full bg-ink2 flex items-center justify-center overflow-hidden relative shrink-0">
         {isVideo && thumbnailSrc ? (
           <>
+            {!imgLoaded && <div className="absolute inset-0 bg-gold/5 animate-pulse" />}
             <img
               src={thumbnailSrc}
               alt={memory.caption}
-              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+              decoding="async"
               loading="lazy"
+              onLoad={() => setImgLoaded(true)}
+              onError={() => setImgLoaded(true)}
+              className={`w-full h-full object-cover group-hover:scale-105 transition-all duration-500 ${imgLoaded ? "opacity-100" : "opacity-0"}`}
             />
             <span className="absolute inset-0 flex items-center justify-center bg-black/25 opacity-0 group-hover:opacity-100 transition-opacity">
               <span className="bg-black/60 rounded-full p-3 shadow-goldglow">
@@ -110,13 +125,19 @@ export default function MemoryCard({ memory, onOpen }) {
               </span>
             </span>
           </>
-        ) : resolvedImage ? (
-          <img
-            src={resolvedImage}
-            alt={memory.caption}
-            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-            loading="lazy"
-          />
+        ) : cardPhotoSrc ? (
+          <>
+            {!imgLoaded && <div className="absolute inset-0 bg-gold/5 animate-pulse" />}
+            <img
+              src={cardPhotoSrc}
+              alt={memory.caption}
+              decoding="async"
+              loading="lazy"
+              onLoad={() => setImgLoaded(true)}
+              onError={() => setImgLoaded(true)}
+              className={`w-full h-full object-cover group-hover:scale-105 transition-all duration-500 ${imgLoaded ? "opacity-100" : "opacity-0"}`}
+            />
+          </>
         ) : (
           <span className="text-ash text-xs tracking-widest">NO PHOTO YET</span>
         )}

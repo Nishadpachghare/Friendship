@@ -13,7 +13,7 @@ import {
   INSIDE_JOKES,
   FUTURE_MEMORIES,
 } from "../data/seedData.js";
-import { quizApi, guessPhotoApi, scoresApi, timelineApi, memoriesApi } from "../utils/api.js";
+import { bootstrapApi, quizApi, guessPhotoApi, scoresApi, timelineApi, memoriesApi } from "../utils/api.js";
 import {
   isLocalBlobUrl,
   LOCAL_BLOB_SCHEME,
@@ -28,6 +28,26 @@ const STORE_KEY = "ourstory_data_v1";
 const DB_NAME = "ourstory_db_v1";
 const DB_STORE = "kv";
 const DB_KEY = "app_state";
+const CLOUD_CACHE_KEY = "ourstory_cloud_cache_v1";
+
+function readCloudCache() {
+  try {
+    const raw = localStorage.getItem(CLOUD_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCloudCache(data) {
+  try {
+    localStorage.setItem(CLOUD_CACHE_KEY, JSON.stringify(data));
+  } catch {
+    /* ignore quota errors */
+  }
+}
 
 // ─── Local IndexedDB helpers (for non-game data) ──────────────────────────────
 function getDefaultStore() {
@@ -167,17 +187,20 @@ export function DataProvider({ children }) {
   const [store, setStore] = useState(getDefaultStore);
   const [hydrated, setHydrated] = useState(false);
 
+  const initialCloudCache = useMemo(() => readCloudCache(), []);
+
   // ── Game, Timeline & Memories data from MongoDB ──────────────────────────────
-  const [quizQuestions, setQuizQuestions] = useState([]);
-  const [guessPhotoRounds, setGuessPhotoRounds] = useState([]);
-  const [gameScores, setGameScores] = useState([]);
-  const [mongoTimeline, setMongoTimeline] = useState([]);
-  const [mongoMemories, setMongoMemories] = useState([]);
+  const [quizQuestions, setQuizQuestions] = useState(() => Array.isArray(initialCloudCache?.quiz) ? initialCloudCache.quiz : []);
+  const [guessPhotoRounds, setGuessPhotoRounds] = useState(() => Array.isArray(initialCloudCache?.guessPhoto) ? initialCloudCache.guessPhoto : []);
+  const [gameScores, setGameScores] = useState(() => Array.isArray(initialCloudCache?.scores) ? initialCloudCache.scores : []);
+  const [mongoTimeline, setMongoTimeline] = useState(() => Array.isArray(initialCloudCache?.timeline) ? initialCloudCache.timeline : []);
+  const [mongoMemories, setMongoMemories] = useState(() => Array.isArray(initialCloudCache?.memories) ? initialCloudCache.memories : []);
   const [serverOnline, setServerOnline] = useState(true);
   const [syncError, setSyncError] = useState("");
   const [syncingLocal, setSyncingLocal] = useState(false);
-  const [gameDataLoading, setGameDataLoading] = useState(true);
+  const [gameDataLoading, setGameDataLoading] = useState(() => !initialCloudCache);
   const syncingRef = useRef(false);
+  const hasFetchedCloudRef = useRef(false);
 
   // ── Hydrate local store (IndexedDB) ────────────────────────────────────────
   useEffect(() => {
@@ -208,59 +231,98 @@ export function DataProvider({ children }) {
     writeDbStore(store).catch((e) => console.error("Could not persist story data", e));
   }, [store, hydrated]);
 
+  // ── Persist lightweight cloud cache for instant 0ms load on revisit ───────
+  useEffect(() => {
+    if (!hasFetchedCloudRef.current) return;
+    // Only cache lightweight entries (strip giant base64 strings if any exist)
+    const safeMemories = mongoMemories
+      .filter((m) => m && !String(m.id || "").startsWith("m_"))
+      .map((m) => ({
+        ...m,
+        image: typeof m.image === "string" && m.image.startsWith("data:") ? "" : m.image,
+        thumbnail: typeof m.thumbnail === "string" && m.thumbnail.startsWith("data:") ? "" : m.thumbnail,
+        video: typeof m.video === "string" && m.video.startsWith("data:") ? "" : m.video,
+      }));
+    writeCloudCache({
+      memories: safeMemories,
+      timeline: mongoTimeline,
+      quiz: quizQuestions,
+      guessPhoto: guessPhotoRounds,
+      scores: gameScores,
+    });
+  }, [mongoMemories, mongoTimeline, quizQuestions, guessPhotoRounds, gameScores]);
+
   // ── Fetch game data, timeline & memories from MongoDB Atlas ────────────────
   const refreshCloudData = useCallback(async (isInitial = false) => {
-    if (isInitial) setGameDataLoading(true);
+    if (isInitial && !initialCloudCache) setGameDataLoading(true);
 
     try {
-      const results = await Promise.allSettled([
-        quizApi.getAll(),
-        guessPhotoApi.getAll(),
-        scoresApi.getAll(),
-        timelineApi.getAll(),
-        memoriesApi.getAll(),
-      ]);
-
-      const [quizRes, guessPhotoRes, scoresRes, timelineRes, memoriesRes] = results;
-      let anySuccess = false;
-
-      if (quizRes.status === "fulfilled") {
-        setQuizQuestions(Array.isArray(quizRes.value) ? quizRes.value : []);
-        anySuccess = true;
-      }
-      if (guessPhotoRes.status === "fulfilled") {
-        setGuessPhotoRounds(Array.isArray(guessPhotoRes.value) ? guessPhotoRes.value : []);
-        anySuccess = true;
-      }
-      if (scoresRes.status === "fulfilled") {
-        setGameScores(Array.isArray(scoresRes.value) ? scoresRes.value : []);
-        anySuccess = true;
-      }
-      if (timelineRes.status === "fulfilled") {
-        setMongoTimeline(Array.isArray(timelineRes.value) ? timelineRes.value : []);
-        anySuccess = true;
-      }
-      if (memoriesRes.status === "fulfilled") {
-        setMongoMemories(Array.isArray(memoriesRes.value) ? memoriesRes.value : []);
-        anySuccess = true;
-      }
-
-      if (anySuccess) {
+      // Single-request bootstrap avoids 5 parallel serverless cold starts
+      const boot = await bootstrapApi.getAll();
+      if (boot && typeof boot === "object") {
+        hasFetchedCloudRef.current = true;
+        if (Array.isArray(boot.quiz)) setQuizQuestions(boot.quiz);
+        if (Array.isArray(boot.guessPhoto)) setGuessPhotoRounds(boot.guessPhoto);
+        if (Array.isArray(boot.scores)) setGameScores(boot.scores);
+        if (Array.isArray(boot.timeline)) setMongoTimeline(boot.timeline);
+        if (Array.isArray(boot.memories)) setMongoMemories(boot.memories);
         setServerOnline(true);
         setSyncError("");
-      } else {
-        const firstErr = results.find((r) => r.status === "rejected")?.reason;
-        setServerOnline(false);
-        setSyncError(firstErr?.message || "Could not reach MongoDB backend.");
+        return;
       }
-    } catch (e) {
-      console.error("Could not load MongoDB data:", e);
-      setServerOnline(false);
-      setSyncError(e?.message || "Could not reach MongoDB backend.");
+    } catch (bootErr) {
+      // Fallback to individual endpoints if /api/bootstrap isn't available yet
+      try {
+        const results = await Promise.allSettled([
+          quizApi.getAll(),
+          guessPhotoApi.getAll(),
+          scoresApi.getAll(),
+          timelineApi.getAll(),
+          memoriesApi.getAll(),
+        ]);
+
+        const [quizRes, guessPhotoRes, scoresRes, timelineRes, memoriesRes] = results;
+        let anySuccess = false;
+
+        if (quizRes.status === "fulfilled") {
+          setQuizQuestions(Array.isArray(quizRes.value) ? quizRes.value : []);
+          anySuccess = true;
+        }
+        if (guessPhotoRes.status === "fulfilled") {
+          setGuessPhotoRounds(Array.isArray(guessPhotoRes.value) ? guessPhotoRes.value : []);
+          anySuccess = true;
+        }
+        if (scoresRes.status === "fulfilled") {
+          setGameScores(Array.isArray(scoresRes.value) ? scoresRes.value : []);
+          anySuccess = true;
+        }
+        if (timelineRes.status === "fulfilled") {
+          setMongoTimeline(Array.isArray(timelineRes.value) ? timelineRes.value : []);
+          anySuccess = true;
+        }
+        if (memoriesRes.status === "fulfilled") {
+          setMongoMemories(Array.isArray(memoriesRes.value) ? memoriesRes.value : []);
+          anySuccess = true;
+        }
+
+        if (anySuccess) {
+          hasFetchedCloudRef.current = true;
+          setServerOnline(true);
+          setSyncError("");
+        } else {
+          const firstErr = results.find((r) => r.status === "rejected")?.reason || bootErr;
+          setServerOnline(false);
+          setSyncError(firstErr?.message || "Could not reach MongoDB backend.");
+        }
+      } catch (e) {
+        console.error("Could not load MongoDB data:", e);
+        setServerOnline(false);
+        setSyncError(e?.message || "Could not reach MongoDB backend.");
+      }
     } finally {
       if (isInitial) setGameDataLoading(false);
     }
-  }, []);
+  }, [initialCloudCache]);
 
   // ── Sync unsynced local-only memories & timeline events up to MongoDB ────────
   const syncLocalToCloud = useCallback(async () => {
@@ -352,14 +414,24 @@ export function DataProvider({ children }) {
     let active = true;
     refreshCloudData(true);
 
-    // Auto-refresh from MongoDB Atlas every 12 seconds so all connected devices stay 100% in sync
+    // Refresh from MongoDB Atlas every 25s when tab is active, and immediately on tab focus
     const timer = setInterval(() => {
-      if (active) refreshCloudData(false);
-    }, 12000);
+      if (active && document.visibilityState === "visible") {
+        refreshCloudData(false);
+      }
+    }, 25000);
+
+    const onVisible = () => {
+      if (active && document.visibilityState === "visible") {
+        refreshCloudData(false);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
 
     return () => {
       active = false;
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [refreshCloudData]);
 

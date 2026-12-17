@@ -40,6 +40,11 @@ async function request(method, path, body) {
   return res.json();
 }
 
+// ── Bootstrap (single-request initial load) ───────────────────────────────────
+export const bootstrapApi = {
+  getAll: () => request('GET', '/bootstrap'),
+};
+
 // ── Quiz Questions ────────────────────────────────────────────────────────────
 export const quizApi = {
   getAll:  ()           => request('GET',    '/quiz'),

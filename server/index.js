@@ -36,12 +36,13 @@ async function connectDb() {
   db = client.db('friendship_story');
   console.log('✅  MongoDB connected →', db.databaseName);
 
-  // Ensure memories collection is created in MongoDB Atlas Data Explorer
-  const cols = await db.listCollections({ name: 'memories' }).toArray();
-  if (cols.length === 0) {
-    await db.createCollection('memories');
-    console.log('✨  Created memories collection in friendship_story database!');
-  }
+  // Ensure indexes for fast queries
+  await Promise.all([
+    db.collection('memories').createIndex({ createdAt: -1 }),
+    db.collection('memory_media').createIndex({ memoryId: 1, field: 1 }, { unique: true }),
+    db.collection('timeline_events').createIndex({ date: 1 }),
+    db.collection('game_scores').createIndex({ createdAt: -1 }),
+  ]).catch(() => {});
 }
 
 function getCollection(name) {
@@ -161,63 +162,87 @@ function sendDataUrl(res, dataUrl) {
   const mime = header.split(';')[0] || 'application/octet-stream';
   const base64Data = dataUrl.slice(commaIdx + 1);
   const buffer = Buffer.from(base64Data, 'base64');
+  res.removeHeader('Pragma');
+  res.removeHeader('Expires');
   res.setHeader('Content-Type', mime);
   res.setHeader('Content-Length', buffer.length);
   res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  res.setHeader('CDN-Cache-Control', 'public, s-maxage=31536000, stale-while-revalidate=86400');
+  res.setHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=31536000, stale-while-revalidate=86400');
   return res.send(buffer);
 }
 
-app.get('/api/memories', async (_req, res) => {
-  try {
-    const col = getCollection('memories');
-    if (!legacyMemoriesCleaned) {
-      legacyMemoriesCleaned = true;
-      await col.deleteMany({ id: { $in: ['m1', 'm2', 'm3'] } }).catch(() => {});
-    }
-    const docs = await col.aggregate([
-      { $sort: { createdAt: -1 } },
-      {
-        $project: {
-          caption: 1,
-          date: 1,
-          category: 1,
-          mediaType: 1,
-          addedBy: 1,
-          createdAt: 1,
-          id: 1,
-          image: {
-            $cond: [
-              { $eq: [{ $substrBytes: [{ $ifNull: ['$image', ''] }, 0, 5] }, 'data:'] },
-              '__INLINE__',
-              { $ifNull: ['$image', ''] },
-            ],
-          },
-          video: {
-            $cond: [
-              { $eq: [{ $substrBytes: [{ $ifNull: ['$video', ''] }, 0, 5] }, 'data:'] },
-              '__INLINE__',
-              { $ifNull: ['$video', ''] },
-            ],
-          },
-          thumbnail: {
-            $cond: [
-              { $eq: [{ $substrBytes: [{ $ifNull: ['$thumbnail', ''] }, 0, 5] }, 'data:'] },
-              '__INLINE__',
-              { $ifNull: ['$thumbnail', ''] },
-            ],
-          },
+async function fetchMemoriesList() {
+  const col = getCollection('memories');
+  if (!legacyMemoriesCleaned) {
+    legacyMemoriesCleaned = true;
+    await col.deleteMany({ id: { $in: ['m1', 'm2', 'm3'] } }).catch(() => {});
+  }
+  const docs = await col.aggregate([
+    { $sort: { createdAt: -1 } },
+    {
+      $project: {
+        caption: 1,
+        date: 1,
+        category: 1,
+        mediaType: 1,
+        addedBy: 1,
+        createdAt: 1,
+        id: 1,
+        image: {
+          $cond: [
+            { $eq: [{ $substrBytes: [{ $ifNull: ['$image', ''] }, 0, 5] }, 'data:'] },
+            '__INLINE__',
+            { $ifNull: ['$image', ''] },
+          ],
+        },
+        video: {
+          $cond: [
+            { $eq: [{ $substrBytes: [{ $ifNull: ['$video', ''] }, 0, 5] }, 'data:'] },
+            '__INLINE__',
+            { $ifNull: ['$video', ''] },
+          ],
+        },
+        thumbnail: {
+          $cond: [
+            { $eq: [{ $substrBytes: [{ $ifNull: ['$thumbnail', ''] }, 0, 5] }, 'data:'] },
+            '__INLINE__',
+            { $ifNull: ['$thumbnail', ''] },
+          ],
         },
       },
-    ]).toArray();
+    },
+  ]).toArray();
 
-    res.json(docs.map((doc) => {
-      const clientDoc = toClient(doc);
-      const refId = doc._id.toString();
-      if (clientDoc.image === '__INLINE__') clientDoc.image = `/api/memories/${refId}/media/image`;
-      if (clientDoc.video === '__INLINE__') clientDoc.video = `/api/memories/${refId}/media/video`;
-      if (clientDoc.thumbnail === '__INLINE__') clientDoc.thumbnail = `/api/memories/${refId}/media/thumbnail`;
-      return clientDoc;
-    }));
+  return docs.map((doc) => {
+    const clientDoc = toClient(doc);
+    const refId = doc._id.toString();
+    if (clientDoc.image === '__INLINE__') clientDoc.image = `/api/memories/${refId}/media/image`;
+    if (clientDoc.video === '__INLINE__') clientDoc.video = `/api/memories/${refId}/media/video`;
+    if (clientDoc.thumbnail === '__INLINE__') clientDoc.thumbnail = `/api/memories/${refId}/media/thumbnail`;
+    return clientDoc;
+  });
+}
+
+app.get('/api/bootstrap', async (_req, res) => {
+  try {
+    const [memories, timeline, quiz, guessPhoto, scores] = await Promise.all([
+      fetchMemoriesList(),
+      getCollection('timeline_events').find({}).sort({ date: 1 }).toArray().then((d) => d.map(toClient)),
+      getCollection('quiz_questions').find({}).sort({ createdAt: 1 }).toArray().then((d) => d.map(toClient)),
+      getCollection('guess_photo_rounds').find({}).sort({ createdAt: 1 }).toArray().then((d) => d.map(toClient)),
+      getCollection('game_scores').find({}).sort({ createdAt: -1 }).limit(50).toArray().then((d) => d.map(toClient)),
+    ]);
+    res.json({ memories, timeline, quiz, guessPhoto, scores });
+  } catch (e) {
+    console.error('[API Error GET /api/bootstrap]:', e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.get('/api/memories', async (_req, res) => {
+  try {
+    res.json(await fetchMemoriesList());
   } catch (e) {
     console.error('[API Error GET /api/memories]:', e);
     res.status(500).json({ error: e.message });
